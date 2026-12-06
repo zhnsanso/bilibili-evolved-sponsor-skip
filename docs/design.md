@@ -348,7 +348,7 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 - 通过「链接添加」安装时，BE 记录 `FeatureSource`；`build` 分支的 raw 链接包含 `registry/dist/`，会被识别为 GitHub 源。
 - 默认每 24 小时检查一次更新；组件详情可手动检查。
 - 「本地浏览」安装没有 source，不会自动更新，只用于本地调试。
-- 已配置 GitHub Actions：push 到 `main`（`src/`、`scripts/`、`package.json` 或工作流本身变化）时，checkout 固定 BE commit `5015359`，用 Node 22 + pnpm 10.3.0 安装依赖、同步源码、构建、运行冒烟测试，产物有变化才提交到 `build` 分支。也可以在 Actions 页面手动触发。
+- 已配置 GitHub Actions：push 到 `main`（`src/`、`scripts/`、`package.json` 或工作流本身变化）时，checkout 固定 BE commit `5015359` 并重建本地 `master` 分支（避免 `sourceMappingURL` 变成 `HEAD`），用 Node 22 + pnpm 10.3.0 安装依赖、同步源码、构建、运行冒烟测试，产物有变化才提交到 `build` 分支。也可以在 Actions 页面手动触发。
 
 ## 12. 测试计划
 
