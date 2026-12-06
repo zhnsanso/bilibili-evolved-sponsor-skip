@@ -1,0 +1,165 @@
+// 播放器内提示卡片
+.sponsor-skip-notice {
+  position: absolute;
+  left: 16px;
+  bottom: 76px;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(420px, calc(100% - 32px));
+  padding: 10px 12px 13px;
+  border: 1px solid var(--be-color-card-border, #444);
+  border-left: 3px solid #00d1b2;
+  border-radius: 6px;
+  background: var(--be-color-panel-bg, #222);
+  color: var(--be-color-text-title, #eee);
+  font-size: 13px;
+  line-height: 1.4;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
+  animation: sponsor-skip-notice-in 0.18s ease-out;
+
+  body.player-mode-blackmask & {
+    z-index: 10017;
+  }
+
+  &--mute {
+    border-left-color: #ff9900;
+  }
+}
+
+.sponsor-skip-notice-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sponsor-skip-notice-undo {
+  flex: none;
+  padding: 3px 10px;
+  border: 1px solid #00aeec;
+  border-radius: 4px;
+  background: transparent;
+  color: #00aeec;
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  pointer-events: auto;
+
+  &:hover {
+    background: #00aeec;
+    color: #fff;
+  }
+}
+
+.sponsor-skip-notice-countdown {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: #00d1b2;
+  transform-origin: left;
+  animation: sponsor-skip-notice-countdown var(--sponsor-skip-notice-duration, 5000ms) linear
+    forwards;
+}
+
+.sponsor-skip-notice--mute .sponsor-skip-notice-countdown {
+  background: #ff9900;
+}
+
+@media (max-width: 640px) {
+  .sponsor-skip-notice {
+    left: 8px;
+    bottom: 64px;
+    max-width: calc(100% - 16px);
+    font-size: 12px;
+  }
+}
+
+// 进度条片段标记
+.sponsor-skip-marker-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.sponsor-skip-marker {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 1px;
+  background: var(--sponsor-skip-marker-color, #00d1b2);
+  opacity: 0.85;
+
+  &--mute {
+    opacity: 0.55;
+  }
+}
+
+.sponsor-skip-marker--sponsor {
+  --sponsor-skip-marker-color: #00d1b2;
+}
+
+.sponsor-skip-marker--selfpromo {
+  --sponsor-skip-marker-color: #ffd900;
+}
+
+.sponsor-skip-marker--interaction {
+  --sponsor-skip-marker-color: #cc00ff;
+}
+
+.sponsor-skip-marker--intro {
+  --sponsor-skip-marker-color: #00ffff;
+}
+
+.sponsor-skip-marker--outro {
+  --sponsor-skip-marker-color: #5b6ee1;
+}
+
+.sponsor-skip-marker--preview {
+  --sponsor-skip-marker-color: #008fd6;
+}
+
+.sponsor-skip-marker--filler {
+  --sponsor-skip-marker-color: #7300ff;
+}
+
+.sponsor-skip-marker--music-offtopic {
+  --sponsor-skip-marker-color: #ff9900;
+}
+
+.sponsor-skip-marker--poi-highlight {
+  --sponsor-skip-marker-color: #ff1684;
+}
+
+.sponsor-skip-marker--chapter {
+  --sponsor-skip-marker-color: #a0a0a0;
+}
+
+.sponsor-skip-marker--other {
+  --sponsor-skip-marker-color: #00d1b2;
+}
+
+@keyframes sponsor-skip-notice-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes sponsor-skip-notice-countdown {
+  from {
+    transform: scaleX(1);
+  }
+
+  to {
+    transform: scaleX(0);
+  }
+}

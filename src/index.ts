@@ -1,6 +1,6 @@
 import { defineComponentMetadata } from '@/components/define'
 import { getComponentSettings } from '@/core/settings'
-import { videoUrls } from '@/core/utils/urls'
+import { playerUrls } from '@/core/utils/urls'
 import { sponsorSkipOptions, type SponsorSkipOptions } from './options'
 import { SponsorSkipper } from './scheduler'
 
@@ -25,8 +25,9 @@ export const component = defineComponentMetadata({
     link: 'https://github.com/ZhnSansO',
   },
   tags: [componentsTags.video],
-  urlInclude: videoUrls,
+  urlInclude: playerUrls,
   options: sponsorSkipOptions,
+  instantStyles: [{ name: 'sponsorSkip', style: () => import('./sponsor-skip.scss') }],
   entry: ({ settings }) => start(settings.options),
   reload: () => start(getComponentSettings<SponsorSkipOptions>('sponsorSkip').options),
   unload: stop,
