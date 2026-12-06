@@ -4,7 +4,7 @@
 
 非官方 [Bilibili-Evolved](https://github.com/the1812/Bilibili-Evolved) 组件：从兼容 SponsorBlock API 的服务获取 B 站视频的社区标注片段，在自然播放进入启用的片段时自动跳过或静音。
 
-> 当前状态：**0.2.0 功能开发完成**，Node 冒烟测试与 GitHub Actions 构建通过，等待功能库在线安装后的浏览器实测。
+> 当前状态：**0.2.0 已发布**，Node 冒烟测试、GitHub Actions 构建和功能库在线实测通过。普通视频的自动跳过、撤销、静音、播放器卡片和进度条标记已验证；`av` / 番剧 / 连播页仍建议单独确认。
 
 ## 功能
 
