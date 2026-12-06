@@ -88,6 +88,8 @@ pnpm test
 
 测试会加载构建产物并模拟 `videoChange`、视频元素、片段响应和 HTTP 请求，覆盖自然跳过、重叠合并、cid 过滤、禁用类别、主动 seek 与撤销。
 
+推送到 `main` 后，GitHub Actions 会按固定的 BE commit 自动重建并更新 `build` 分支；产物没有变化时跳过提交。
+
 ## 已知限制
 
 - 番剧、直播与移动端暂不支持。

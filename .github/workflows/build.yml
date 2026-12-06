@@ -1,0 +1,104 @@
+name: build
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/**'
+      - 'scripts/**'
+      - 'package.json'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build
+  cancel-in-progress: true
+
+env:
+  BE_REPOSITORY: the1812/Bilibili-Evolved
+  BE_COMMIT: 5015359f58a994d83083f80c6e5c9dab9c17bbfd
+  PNPM_VERSION: 10.3.0
+
+jobs:
+  build:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out component source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out Bilibili-Evolved
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ env.BE_REPOSITORY }}
+          ref: ${{ env.BE_COMMIT }}
+          path: Bilibili-Evolved
+          persist-credentials: false
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6.0.10
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: Bilibili-Evolved/pnpm-lock.yaml
+
+      - name: Install Bilibili-Evolved dependencies
+        working-directory: Bilibili-Evolved
+        run: pnpm install --frozen-lockfile
+
+      - name: Build component
+        env:
+          BE_DIR: ${{ github.workspace }}/Bilibili-Evolved
+        run: node scripts/build.mjs
+
+      - name: Smoke test
+        run: node scripts/smoke.mjs
+
+      - name: Publish to build branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          artifact="registry/dist/components/video/player/sponsor-skip.js"
+          worktree="$RUNNER_TEMP/publish-build"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          rm -rf "$worktree"
+          git worktree prune
+
+          if git fetch origin +refs/heads/build:refs/remotes/origin/build; then
+            git worktree add --detach "$worktree" origin/build
+          else
+            echo "build 分支尚不存在，创建孤立分支"
+            git worktree add --detach "$worktree"
+            git -C "$worktree" checkout --orphan build
+            git -C "$worktree" rm -rf .
+          fi
+
+          mkdir -p "$worktree/$(dirname "$artifact")"
+          cp "$artifact" "$worktree/$artifact"
+
+          if [ -z "$(git -C "$worktree" status --porcelain)" ]; then
+            echo "产物无变化，跳过发布"
+            exit 0
+          fi
+
+          git -C "$worktree" add "$artifact"
+          git -C "$worktree" commit -m "build: publish sponsor-skip from ${GITHUB_SHA::7}"
+          git -C "$worktree" push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:build
