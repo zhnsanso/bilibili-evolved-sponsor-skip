@@ -236,9 +236,10 @@ const loadGroups = (server: string, prefix: string): Promise<SponsorSegmentGroup
 }
 
 /**
- * 获取某个 BVID 的 `skip` 片段.
+ * 获取某个 BVID 可执行的 `skip` / `mute` 片段.
  *
  * 只向服务器发送 BVID 的 SHA-256 前 4 位, 并在本地按完整 BVID 过滤.
+ * `full` / `poi` 不包含时间范围或不需要自动处理, 直接忽略.
  */
 export const fetchSegmentsForBvid = async (
   bvid: string,
@@ -256,7 +257,7 @@ export const fetchSegmentsForBvid = async (
   const segments: SponsorSegment[] = []
   for (const raw of group.segments) {
     const segment = parseSegment(raw, bvid)
-    if (!segment || segment.actionType !== 'skip') {
+    if (!segment || (segment.actionType !== 'skip' && segment.actionType !== 'mute')) {
       continue
     }
     // 服务端按 cid 区分分 P; 旧数据没有 cid 时保留, 避免整段失效.

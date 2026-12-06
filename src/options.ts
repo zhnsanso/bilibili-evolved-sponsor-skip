@@ -6,10 +6,14 @@ export type SponsorSkipOptions = {
   server: string
   /** 逗号分隔的启用类别 */
   enabledCategories: string
-  /** 跳过时是否显示提示 */
+  /** 跳过或静音时是否显示提示 */
   showNotice: boolean
-  /** 用户主动跳转进片段时是否也自动跳过 */
+  /** 用户主动跳转进片段时是否也自动处理 */
   aggressive: boolean
+  /** 是否自动静音 mute 片段 */
+  muteSegments: boolean
+  /** 是否在进度条上标记片段位置 */
+  showProgressMarkers: boolean
   /** 是否输出调试日志 */
   debug: boolean
 }
@@ -19,6 +23,8 @@ export const defaultSponsorSkipOptions: SponsorSkipOptions = {
   enabledCategories: DEFAULT_ENABLED_CATEGORIES.join(','),
   showNotice: true,
   aggressive: false,
+  muteSegments: true,
+  showProgressMarkers: true,
   debug: false,
 }
 
@@ -32,12 +38,20 @@ export const sponsorSkipOptions = defineOptionsMetadata<SponsorSkipOptions>({
     defaultValue: defaultSponsorSkipOptions.enabledCategories,
   },
   showNotice: {
-    displayName: '跳过时显示提示',
+    displayName: '显示操作提示',
     defaultValue: defaultSponsorSkipOptions.showNotice,
   },
   aggressive: {
-    displayName: '主动跳转进片段时也跳过',
+    displayName: '主动跳转进片段时也处理',
     defaultValue: defaultSponsorSkipOptions.aggressive,
+  },
+  muteSegments: {
+    displayName: '自动静音 mute 片段',
+    defaultValue: defaultSponsorSkipOptions.muteSegments,
+  },
+  showProgressMarkers: {
+    displayName: '在进度条上标记片段',
+    defaultValue: defaultSponsorSkipOptions.showProgressMarkers,
   },
   debug: {
     displayName: '输出调试日志',
