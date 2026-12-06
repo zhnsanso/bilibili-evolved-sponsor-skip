@@ -10,10 +10,10 @@ B 站视频中经常出现赞助、软广、片头片尾、三连提示等片段
 
 ### 2.1 目标
 
-- 普通视频页按 BVID 获取社区标注片段，自动跳过启用的类别。
+- 普通视频、`av` 页面、番剧、课程、连播页按 BVID 获取社区标注片段，自动处理启用的类别。
+- 支持 `skip` 与 `mute` 两种动作：跳过片段，或在其播放期间静音并在结束后恢复原状态。
 - 通过功能库「链接添加」安装，公开仓库负责分发与自动更新。
-- 首版即可日常使用，后续可逐步补齐静音、完整视频标签、番剧；多 P 已按 cid 过滤。
-- 源码从第一天起按 BE 组件目录、元数据、生命周期和代码风格组织，避免未来 PR 时大规模返工。
+- 源码按 BE 组件目录、元数据、生命周期和代码风格组织，为未来 PR 或第三方登记保留可能。
 - 保持 MIT 许可，不复制 GPL-3.0 项目的代码、样式和图标。
 
 ### 2.2 非目标
@@ -21,7 +21,9 @@ B 站视频中经常出现赞助、软广、片头片尾、三连提示等片段
 - 不破解大会员、付费内容，不绕过地区限制、验证码、频率限制或账号封禁。
 - 不实现直播、移动端 H5 或 App 端功能。
 - 不移植原扩展的 background、options page、popup、React UI 和多语言框架。
-- 首版不做片段提交、投票、贡献统计、章节、OTA、镜像自动切换。
+- 不做片段提交、投票、贡献统计、章节、OTA、镜像自动切换。
+- 不处理 `full` / `poi`：前者没有时间范围，后者不要求自动跳转。
+- 不提供控制栏常驻按钮和类别复选框 UI；类别仍用逗号分隔字符串。
 - 不把 BE 核心代码打包进组件产物。
 
 ## 3. 关键约束
@@ -44,7 +46,7 @@ B 站视频中经常出现赞助、软广、片头片尾、三连提示等片段
       ▼
 BE 组件 sponsorSkip
       │
-      ├── url / videoChange ──► 解析 BVID
+      ├── videoChange({ aid, cid }) ──► bvid.ts: aid 转 BVID, URL / __INITIAL_STATE__ 回退
       │
       ├── api.ts ──► SHA-256(BVID) 前 4 位 ──► GET {server}/api/skipSegments/{prefix}
       │                                      │
@@ -52,11 +54,11 @@ BE 组件 sponsorSkip
       │
       ├── scheduler.ts ◄── video 事件（timeupdate / seeking / play / pause ...）
       │        │
-      │        ├── 命中 skip 片段 ──► playerAgent.seek(end) + 提示 + 撤销状态
-      │        ├── 命中 mute 片段 ──► 静音 / 恢复（后续）
-      │        └── full / poi ──────► 仅展示（后续）
+      │        ├── 命中 skip 片段 ──► playerAgent.seek(end) + notice.ts + 撤销状态
+      │        ├── 命中 mute 片段 ──► 保存原静音状态, 静音 / 恢复
+      │        └── full / poi ──────► 忽略
       │
-      └── ui.ts ──► 进度条标记、控制栏按钮（M3 后续）
+      └── markers.ts ──► 进度条片段标记（颜色与几何由 sponsor-skip.scss 提供）
 ```
 
 核心原则：**取数据与播放决策分离**。API 层只负责返回经过校验的片段数组；调度层只做纯计算和播放器动作；UI 层只读状态，不反向决定是否跳过。
@@ -66,7 +68,7 @@ BE 组件 sponsorSkip
 ### 5.1 服务器
 
 - 默认服务器：`https://bsb.prts.cc`（BilibiliSponsorBlock 使用的服务端）。
-- 可配置为兼容 SponsorBlock API 的自建服务器或其他镜像；首版只支持一个地址，不做自动切换。
+- 可配置为兼容 SponsorBlock API 的自建服务器或其他镜像；当前只支持一个地址，不做自动切换。
 - 健康检查：`GET {server}/api/ready`（仅调试时使用）。
 - 公开组件应允许用户修改服务器；README 说明数据来自第三方，不保证可用性。
 
@@ -141,35 +143,38 @@ const loadSegments = async (url: string): Promise<unknown> =>
 
 - 内存 `Map<server|prefix, { expiresAt: number; groups: SegmentGroup[] }>`。
 - 非空数组缓存 6 小时；空数组、非数组/404 缓存 10 分钟；网络错误不缓存。
-- 最多保留 100 个前缀，超出按最近最少使用淘汰。
+- 最多保留 100 个前缀，超出后按插入顺序淘汰最旧的条目。
 - 同一前缀的并发请求合并为一个 Promise。
 - 缓存键包含服务器地址，修改服务器后不会命中旧服务器的缓存。
 
 ## 6. 视频识别
 
-### 6.1 BVID
+### 6.1 aid → BVID
 
-- 普通视频：从 `location.href` 解析 `BV1[0-9A-Za-z]{9}`；`av` 页面首版不支持，后续用公开算法或 `VideoInfo` 解析。
-- `videoChange` 回调提供 `{ aid, cid }`，用于感知换 P / 换视频；BVID 仍优先从 URL 获取，避免额外的 `view` 请求。
-- 当前分 P 的 `cid` 用于过滤服务端片段；旧数据缺少 `cid` 时回退为按 BVID 共用。
-- URL 中确实没有 BVID 时，才用 `new VideoInfo(aid).fetchInfo()` 解析；不要在每次列表浏览时请求 `view` 接口。
-- 番剧的 BVID 与片段归属仍待验证，见第 13 节。
+`videoChange` 回调提供 `{ aid, cid }`，这是最可靠的入口：普通视频、`av` 页面、番剧、课程和连播页都会经过同一个播放器观察器。`aid` 与 BVID 是同一编号的两种表示，`bvid.ts` 用公开的 base58 变换在本地计算，不发额外请求。
+
+```ts
+const bvid = aidToBvid(aid) ?? getCurrentBvid()
+```
+
+`getCurrentBvid()` 仅在回调缺失 `aid` 时作为回退，依次尝试：
+
+1. URL 路径中的 `BV1...`；
+2. `/video/av123` 或查询参数 `bvid`；
+3. `__INITIAL_STATE__` 中的 `bvid` / `videoData.bvid` / `epInfo.bvid`；
+4. `__INITIAL_STATE__` 中的 `aid` / `videoData.aid` / `epInfo.aid`，再转 BVID。
+
+`cid` 优先取回调值，其次读取 `__INITIAL_STATE__` 的 `cid` / `videoData.cid` / `epInfo.cid`。当前分 P 的 `cid` 用于过滤服务端片段；旧数据缺少 `cid` 时回退为按 BVID 共用。
+
+不调用 `VideoInfo` 或 `view` 接口，避免列表浏览和切换视频时产生额外请求。
 
 ### 6.2 页面范围
 
-首版只处理普通视频页：
-
 ```ts
-urlInclude: videoUrls
+urlInclude: playerUrls
 ```
 
-后续加入番剧时改为：
-
-```ts
-urlInclude: [...videoUrls, ...bangumiUrls]
-```
-
-直播页不处理。
+`playerUrls` 覆盖普通视频、番剧、课程、`player.bilibili.com` 嵌入播放器；连播页的地址本身已在 `videoUrls` 中，BVID 由播放器回调补全，不再依赖从 URL 猜测。直播页不处理。
 
 ## 7. 播放调度
 
@@ -190,21 +195,29 @@ urlInclude: [...videoUrls, ...bangumiUrls]
 ### 7.2 状态
 
 ```ts
-type Phase = 'idle' | 'loading' | 'ready' | 'error'
+interface LastAction {
+  kind: 'skip' | 'mute'
+  ids: string[]       // 被合并处理的片段 UUID
+  from: number        // 撤销时回到的位置
+  at: number
+}
+
+interface MuteState {
+  ids: string[]
+  start: number
+  until: number
+  wasMuted: boolean   // 进入片段前的静音状态
+}
 
 interface SessionState {
-  bvid: string
-  phase: Phase
+  bvid: string | null
+  cid: string | null
   segments: SponsorSegment[]
   cancelled: Set<string>       // 用户撤销过的片段
   skipped: Set<string>         // 本次播放已跳过的片段
   lastTime: number             // 上一次 timeupdate 的位置
-  lastSkip?: {
-    segment: SponsorSegment
-    from: number
-    at: number
-  }
-  muteRestore?: boolean
+  lastAction: LastAction | null
+  muteState: MuteState | null
 }
 ```
 
@@ -212,48 +225,60 @@ interface SessionState {
 
 每次 `timeupdate`：
 
-1. 视频未播放、暂停、缓冲、或 `seeking` 时，只更新 `lastTime`，不做动作。
-2. 计算 `t = video.currentTime`，找出覆盖 `t` 的启用片段。
-3. 如果没有片段，恢复静音状态（如需要），更新 `lastTime`，结束。
-4. 如果片段在 `cancelled` 中，跳过。
-5. 如果 `t` 是用户主动 seek 进来的（`lastTime >= segment.start`），默认不自动跳过；`aggressive` 选项开启后才自动跳过。
-6. 如果是自然播放进入，且片段是 `skip`：
-   - 合并所有与当前片段重叠的 `skip` 区间，目标时间取最大 `end`。
-   - 目标时间限制在 `video.duration - 0.1` 内。
-   - `playerAgent.seek(target)`，失败时退回 `video.currentTime = target`。
-   - 记录 `lastSkip`，加入 `skipped`，显示提示。
-7. 如果是 `mute`（后续）：保存原静音状态，进入时静音，离开时恢复。
-8. 更新 `lastTime`。
+1. 取 `t = video.currentTime`；`seeking`、暂停或跳过后的 1.5 秒保护期内只更新 `lastTime`，不启动新动作。
+2. 先处理静音状态：仍在当前合并区间内则保持；越过区间终点或回退到起点前则恢复；若命中相邻 `mute` 片段则延长区间。
+3. 不在静音区间时，若允许启动，查找覆盖 `t` 的启用 `mute` 片段；自然进入才静音。
+4. 清理已回退到起点之前的 `skipped` 记录。
+5. 查找覆盖 `t` 的启用 `skip` 片段；没有则结束。
+6. 用户主动 seek 进来的，默认不跳过；`aggressive` 开启后才处理。
+7. 合并所有与当前片段重叠的 `skip` 区间，目标时间取最大 `end`，并限制在 `duration - 0.1` 内。
+8. `playerAgent.seek(target)`，失败时退回 `video.currentTime = target`；记录 `lastAction`，加入 `skipped`。
+9. 跳到目标位置后刷新静音状态：若目标仍在当前静音区间内则保持，否则恢复声音。
+10. 刷新操作提示卡片，更新 `lastTime`。
 
 ### 7.4 防止循环
 
 - `skipped` 中的片段在 `currentTime` 离开区间前不再触发。
-- `seeking` 事件中不要再次触发跳过；等 `seeked` 后再判断。
+- `seek` 后立即设置 `lastTime = target`，并用 1.5 秒的 `skipInProgress` 保护窗口忽略播放器迟到的事件。
+- `seeking` 事件中不触发跳过；等 `seeked` 后再判断。
 - 用户回看到片段起点前 0.5 秒以上时，从 `skipped` 中移除该片段，允许下一次自然进入时重新判断。
 - `cancelled` 在当前视频会话内保持，不因回看而清除。
 - 视频循环播放或重新播放时，`pruneSkipped` 会随 `currentTime` 回到起点清空 `skipped`。
 
-### 7.5 撤销
+### 7.5 静音
 
-- 跳过成功后保留 `lastSkip` 8 秒。
-- 撤销入口：`Alt+Z` 快捷键；控制栏按钮（后续）；提示文案说明快捷键。
-- 撤销时 `playerAgent.seek(from)`，把片段加入 `cancelled`，关闭提示。
-- BE 的 `Toast` 不支持操作按钮，首版不要用 `v-html` 拼接可点击按钮；后续可做独立提示组件。
+- `mute` 片段只改变 `video.muted`，不改变 `volume`，也不写入用户设置。
+- 进入前记录 `wasMuted`；离开后恢复原状态，避免覆盖用户原本的静音。
+- 相邻或重叠的 `mute` 片段合并成一个连续区间，避免中途闪回声音。
+- 同一时刻既有 `skip` 又有 `mute` 时，跳过会先保留当前静音状态；目标位置已不在静音区间时恢复声音，不覆盖新的播放状态。
+- 用户在静音区间内手动打开声音（`volumechange` 且 `muted === false`）视为主动取消，该次播放不再对这些片段静音。
+
+### 7.6 撤销
+
+- 跳过或静音成功后保留 `lastAction` 8 秒。
+- 撤销入口：播放器内卡片的「撤销」按钮；`Alt+Z` 快捷键。
+- 跳过撤销：`playerAgent.seek(from)`，把合并的片段全部加入 `cancelled`。
+- 静音撤销：恢复进入前的静音状态，并把片段加入 `cancelled`。
+- 撤销后关闭卡片；`cancelled` 在当前视频会话内保持。
 
 ## 8. 界面与设置
 
-### 8.1 进度条标记（M3 后续）
+### 8.1 进度条标记
 
-- 容器：`playerAgent.query.control.progress()`。
-- 每个片段创建一个绝对定位的 `div`，`left = start / duration * 100%`，`width = (end - start) / duration * 100%`。
-- 只允许动态写 `left` / `width`；颜色、圆角、层级等固定样式放进 SCSS，通过 `instantStyles` 注入。
+- 容器：`playerAgent.query.control.progress()` 返回的 `.bpx-player-progress`，实际挂载到内部 `.bpx-player-progress-wrap`。
+- 每个片段创建一个绝对定位的 `span`，`left = start / duration * 100%`，`width = (end - start) / duration * 100%`。
+- 只允许动态写 `left` / `width`；颜色、圆角、层级等固定样式放进 `sponsor-skip.scss`，通过 metadata 的 `instantStyles` 注入。
 - 类别用 CSS class 区分，不把服务端字符串直接写进 `style`。
-- 标记容器 `pointer-events: none`，避免挡住进度条拖动；首版不支持点击标记跳转。
+- 标记容器 `pointer-events: none`，避免挡住进度条拖动；不支持点击标记跳转。
+- 如果进度条内部不是 `position: relative`，临时设置并在清理时恢复原值。
+- 播放器重建导致标记脱离文档时，由 3 秒周期检查触发重绘；重绘失败只影响标记，不影响跳过和静音。
 
 ### 8.2 提示
 
-- 跳过时显示 `Toast.info`：`已跳过「赞助」00:12–00:45，Alt+Z 撤销`。
+- 播放器内卡片挂在 `playerAgent.query.playerArea()`，网页全屏和全屏时仍然可见。
+- 文案：`已跳过「赞助」0:12–0:45` / `已静音「赞助」1:10–1:20`，带「撤销」按钮和 5 秒倒计时条。
 - 类别名称使用本地映射表，禁止直接插入服务端 `category` / `description` 文本。
+- 播放器容器不可用或运行在 Node 冒烟测试中时，回退为 `Toast.info`。
 - 没有片段、请求失败、404 时不提示；调试模式输出 console。
 
 ### 8.3 设置项
@@ -262,26 +287,31 @@ interface SessionState {
 | --- | --- | --- | --- |
 | `server` | string | `https://bsb.prts.cc` | 兼容 SponsorBlock API 的服务器 |
 | `enabledCategories` | string | `sponsor,selfpromo,intro,outro` | 逗号分隔的类别列表 |
-| `showNotice` | boolean | `true` | 跳过时显示提示 |
-| `aggressive` | boolean | `false` | 用户主动 seek 进片段时也自动跳过 |
+| `showNotice` | boolean | `true` | 跳过或静音时显示提示 |
+| `aggressive` | boolean | `false` | 用户主动 seek 进片段时也自动处理 |
+| `muteSegments` | boolean | `true` | 自动静音 `mute` 片段 |
+| `showProgressMarkers` | boolean | `true` | 在进度条上标记片段 |
 | `debug` | boolean | `false` | 输出调试日志 |
 
-类别多选首版用逗号分隔字符串，避免大量独立布尔选项；后续用 `extraOptions` 的自定义 Vue 组件替换为复选框。服务器地址需校验 `http(s)://`，允许 `http://localhost` 用于本地测试。进度条标记的 `showMarkers` 选项属于 M3，当前版本尚未提供。
+类别多选继续用逗号分隔字符串，避免大量独立布尔选项；后续可用 `extraOptions` 的自定义 Vue 组件替换为复选框。服务器地址需校验 `http(s)://`，允许 `http://localhost` 用于本地测试。
+
+所有选项都在运行时读取：设置修改后无需重载组件；只有服务器地址在下次视频切换时生效。旧版本保存的设置若缺少 `muteSegments` / `showProgressMarkers`，按 `true` 处理。
 
 ## 9. 生命周期与清理
 
-- `entry` 只注册一次 `videoChange` / `urlChange` 监听；用 `AbortController` 管理，避免反复开关导致重复回调。
+- `entry` 启动一个 `SponsorSkipper`，只注册一次 `videoChange` 监听；用 `AbortController` 管理，避免反复开关导致重复回调。
 - 每次视频变化：
   1. 递增 `generation`。
-  2. 中止上一次请求和视频元素监听。
-  3. 清空标记、状态、撤销记录。
-  4. 解析 BVID，加载片段，绑定新元素。
+  2. 恢复静音、关闭提示、清除标记、解绑旧视频元素。
+  3. 解析 BVID / cid，清空片段与撤销记录。
+  4. 绑定新元素并加载片段；请求返回时检查 `generation`，丢弃旧视频的响应。
 - `unload`：
-  - 中止请求，移除 `videoChange` / `urlChange` 监听。
-  - 移除视频元素事件、进度条标记、快捷键监听。
+  - 中止 `videoChange` 监听，移除快捷键和周期检查。
+  - 移除视频元素事件、进度条标记。
   - 恢复静音状态，关闭提示和定时器。
-- `reload`：重新执行与 `entry` 相同的启动流程。
-- `entry` 中的异步回调必须检查 `generation`，避免旧视频的响应覆盖新视频状态。
+  - 清空 BVID、cid、片段和撤销状态。
+- `reload`：销毁旧实例，用最新设置重新执行与 `entry` 相同的启动流程。
+- `scripts/smoke.mjs` 在 Node 中调用 `entry` / `unload`，并检查清理路径不会抛错。
 
 ## 10. 代码结构
 
@@ -289,18 +319,19 @@ interface SessionState {
 
 ```text
 registry/lib/components/video/player/sponsor-skip/
-├── index.ts          # defineComponentMetadata、entry、reload、unload
-├── index.md          # 功能描述（自动注入 description）
-├── api.ts            # hash、请求、校验、缓存、失败冷却
-├── bvid.ts           # URL / 页面状态解析 BVID
-├── types.ts          # 协议类型
-├── scheduler.ts      # 片段筛选、区间合并、播放状态机、撤销
-├── options.ts        # defineOptionsMetadata 与默认值
-├── constants.ts      # 类别、默认服务器、TTL、提示时长
-└── utils.ts          # 服务器与类别解析、时间格式化
+├── index.ts             # defineComponentMetadata、instantStyles、entry、reload、unload
+├── index.md             # 功能描述（自动注入 description）
+├── api.ts               # hash、请求、校验、缓存、失败冷却
+├── bvid.ts              # aid → BVID、cid, URL / __INITIAL_STATE__ 回退
+├── types.ts             # 协议类型
+├── scheduler.ts         # 片段筛选、区间合并、播放状态机、静音、撤销
+├── notice.ts            # 播放器内提示卡片, Toast 回退
+├── markers.ts           # 进度条片段标记
+├── sponsor-skip.scss    # 卡片、标记、类别颜色
+├── options.ts           # defineOptionsMetadata 与默认值
+├── constants.ts         # 类别、默认服务器、TTL、提示时长
+└── utils.ts             # 服务器与类别解析、时间格式化
 ```
-
-M3 再加入 `ui.ts` 与 `style.scss`，用于进度条标记和控制栏按钮。
 
 本仓库的 `src/` 与上述目录一一对应；`scripts/` 负责把源码同步进 BE 克隆并构建。
 
@@ -352,7 +383,9 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 
 ## 12. 测试计划
 
-### 12.1 纯函数测试
+### 12.1 测试重点
+
+当前没有独立的单元测试框架，以下逻辑由 `scripts/smoke.mjs` 直接加载构建产物覆盖：
 
 - SHA-256 前缀：固定 BVID 得到固定 4 位结果。
 - 响应校验：缺失字段、非法时间、未知类别、超长 `end`、cid 过滤。
@@ -363,22 +396,33 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 
 | 场景 | 期望 |
 | --- | --- |
-| 有片段视频 | 自然进入片段时跳过一次，显示提示 |
+| 有片段视频 | 自然进入片段时跳过一次，显示卡片 |
 | 无片段视频 | 无请求错误提示、无标记、无 console 报错 |
 | 暂停在片段内 | 恢复播放时若仍在片段内，默认不自动 seek（避免覆盖用户操作） |
 | 用户 seek 进片段 | 默认不自动跳过；`aggressive` 打开后才跳 |
-| `Alt+Z` 撤销 | 回到跳过前的位置，本次会话不再自动跳过该片段 |
+| 重叠 / 相邻片段 | 合并为一次跳转或一段连续静音 |
+| `mute` 片段 | 进入静音，离开恢复；原本静音时保持静音 |
+| 静音中手动开声音 | 本次播放不再静音该片段 |
+| `Alt+Z` / 卡片撤销 | 跳过回到原位置，静音恢复原状态；本次会话不再处理 |
 | 切换视频 / 换 P | 旧监听清理，新视频重新请求；多 P 按 cid 过滤 |
+| `av` / 番剧 / 连播 | 由 aid 得到 BVID；番剧在回调缺失时回退 `__INITIAL_STATE__` |
 | 关闭再开启组件 | 不重复绑定、不重复跳过 |
 | 刷新页面 | 正常加载，缓存未命中时只请求一次 |
 | 服务器 404 / 超时 | 静默降级，不刷屏、失败冷却避免重复请求 |
-| 番剧（后续） | 按未决方案验证 |
 
 示例视频可用 `BV1bY4y1v7Mb`（原插件 README 提供的测试视频），片段数据可能随时间变化。
 
 ### 12.3 Node 冒烟测试
 
-`scripts/smoke.mjs` 加载构建产物，并 stub `coreApis`、`videoChange`、`playerAgent`、视频元素和请求，覆盖自然跳过、重叠合并、cid 过滤、禁用类别、主动 seek、撤销和撤销后不再跳过。运行 `pnpm test`。
+`scripts/smoke.mjs` 加载构建产物，并 stub `coreApis`、`videoChange`、`playerAgent`、视频元素和请求，覆盖：
+
+- aid 转 BVID、番剧页 `epInfo` 回退；
+- 自然跳过、重叠合并、cid 过滤、禁用类别、主动 seek；
+- 跳过撤销、撤销后不再跳过；
+- 静音、重叠静音合并、手动取消静音、静音撤销；
+- 卸载清理。
+
+运行 `pnpm test`。
 
 ### 12.4 浏览器检查
 
@@ -392,13 +436,14 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 | --- | --- |
 | GPL 污染 | 只按公开 API 和文档重写；不复制代码、样式、图标；提交前检查相似度。 |
 | 默认服务器可用性 / 条款 | 服务器可配置；README 说明第三方数据；必要时自建服务端。 |
-| 番剧的片段归属 | 首版不支持；实测 ep / ss 的 BVID 与片段数据后再决定是否加入 `bangumiUrls`。 |
+| 番剧 / 连播的片段归属 | 用播放器回调的 aid 计算 BVID，与普通视频一致；callback 缺失时才读页面状态。 |
 | 多 P 的片段归属 | 已按 `cid` 过滤；缺少 `cid` 的旧数据仍会回退为按 BVID 共用。 |
-| 播放器 DOM / A-B 测试 | 使用 `playerAgent`，不写死选择器；标记失败时降级为仅跳过。 |
-| 自动跳过打扰用户 | 默认只在自然播放进入时跳；提供撤销和关闭类别。 |
+| 播放器 DOM / A-B 测试 | 使用 `playerAgent`，不写死播放器选择器；标记失败时降级为仅跳过。 |
+| 静音覆盖用户操作 | 记录进入前状态并恢复；用户手动开声音后取消该次静音；提供撤销。 |
+| 自动跳过打扰用户 | 默认只在自然播放进入时跳；提供卡片撤销和类别开关。 |
 | 请求频率 / 429 | 前缀缓存、并发合并、失败冷却；不在 `timeupdate` 中发请求。 |
 | 隐私 | 只发 hash 前缀；不发送账号、Cookie；README 明确第三方请求。 |
-| 自动更新覆盖 | `build` 分支强制推送会让用户下次检查时更新；不提供灰度，保持向后兼容。 |
+| 自动更新覆盖 | `build` 分支更新后，用户下次检查更新时生效；不提供灰度，保持向后兼容。 |
 | BE API 变动 | 固定构建时的 BE 版本；升级 BE 后重新构建并回归。 |
 | 商标 / 关联误解 | 仓库和组件名不使用 SponsorBlock / BilibiliSponsorBlock / 小电视空降助手；README 声明非官方。 |
 
@@ -406,10 +451,10 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 
 - [ ] 源码移到 `registry/lib/components/video/player/sponsor-skip/`。
 - [ ] `index.ts` 使用 `defineComponentMetadata`，`name: 'sponsorSkip'`，`displayName` 清晰，`author` 为 GitHub 用户名和主页。
-- [ ] `tags: [componentsTags.video]`，`urlInclude` 使用 `videoUrls` / `bangumiUrls`。
+- [ ] `tags: [componentsTags.video]`，`urlInclude` 使用 `playerUrls`。
 - [ ] 描述只写在 `index.md`，metadata 中不手写 `description`。
 - [ ] `reload` / `unload` 成对，清理完整。
-- [ ] 固定样式放 `style.scss`，通过 `instantStyles` 注入；不把固定 CSS 写进 TS 字符串。
+- [ ] 固定样式放 `sponsor-skip.scss`，通过 metadata 的 `instantStyles` 注入；不把固定 CSS 写进 TS 字符串。
 - [ ] 不提交 `registry/dist`、`doc/features`、`node_modules`。
 - [ ] 运行 `pnpm run check-pr-files`、`pnpm run type`、`pnpm run lint-check`。
 - [ ] PR 基分支为 `preview-features`；一个 PR 只做这一件事。
