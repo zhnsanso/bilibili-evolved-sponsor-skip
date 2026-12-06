@@ -1,0 +1,12 @@
+{
+  "name": "bilibili-evolved-sponsor-skip",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bilibili-Evolved component that skips community-marked sponsor segments",
+  "license": "MIT",
+  "scripts": {
+    "sync": "node ./scripts/sync.mjs",
+    "build": "node ./scripts/build.mjs"
+  }
+}
