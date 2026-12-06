@@ -376,7 +376,11 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 
 示例视频可用 `BV1bY4y1v7Mb`（原插件 README 提供的测试视频），片段数据可能随时间变化。
 
-### 12.3 浏览器检查
+### 12.3 Node 冒烟测试
+
+`scripts/smoke.mjs` 加载构建产物，并 stub `coreApis`、`videoChange`、`playerAgent`、视频元素和请求，覆盖自然跳过、重叠合并、cid 过滤、禁用类别、主动 seek、撤销和撤销后不再跳过。运行 `pnpm test`。
+
+### 12.4 浏览器检查
 
 - Chrome / Edge + Tampermonkey 为主；Firefox 后续验证。
 - 检查 console 是否有未捕获异常、重复监听、请求风暴。

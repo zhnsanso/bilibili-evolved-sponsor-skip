@@ -78,6 +78,14 @@ registry/dist/components/video/player/sponsor-skip.js
 
 如果 Bilibili-Evolved 不在 `../Bilibili-Evolved`，设置环境变量 `BE_DIR`。
 
+构建产物可以用 Node 冒烟测试验证：
+
+```powershell
+pnpm test
+```
+
+测试会加载构建产物并模拟 `videoChange`、视频元素、片段响应和 HTTP 请求，覆盖自然跳过、重叠合并、cid 过滤、禁用类别、主动 seek 与撤销。
+
 ## 已知限制
 
 - 番剧、直播与移动端暂不支持。

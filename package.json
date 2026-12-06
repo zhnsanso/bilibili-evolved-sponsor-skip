@@ -5,8 +5,12 @@
   "type": "module",
   "description": "Bilibili-Evolved component that skips community-marked sponsor segments",
   "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
   "scripts": {
     "sync": "node ./scripts/sync.mjs",
-    "build": "node ./scripts/build.mjs"
+    "build": "node ./scripts/build.mjs",
+    "test": "node ./scripts/smoke.mjs"
   }
 }
