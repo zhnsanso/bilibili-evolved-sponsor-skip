@@ -1,8 +1,10 @@
 # bilibili-evolved-sponsor-skip
 
+[![build](https://github.com/zhnsanso/bilibili-evolved-sponsor-skip/actions/workflows/build.yml/badge.svg)](https://github.com/zhnsanso/bilibili-evolved-sponsor-skip/actions/workflows/build.yml)
+
 非官方 [Bilibili-Evolved](https://github.com/the1812/Bilibili-Evolved) 组件：从兼容 SponsorBlock API 的服务获取 B 站视频的社区标注片段，在自然播放进入启用的片段时自动跳过。
 
-> 当前状态：**MVP 已实现并成功构建**，Node 冒烟测试通过，等待功能库安装后的浏览器实测。
+> 当前状态：**MVP 已实现并成功构建**，Node 冒烟测试与 GitHub Actions 构建通过，等待功能库安装后的浏览器实测。
 
 ## 功能
 
@@ -25,13 +27,13 @@
 在 Bilibili-Evolved 设置 → 功能库 → 链接添加填入：
 
 ```text
-https://raw.githubusercontent.com/ZhnSansO/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
+https://raw.githubusercontent.com/zhnsanso/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
 ```
 
 也可以使用 jsDelivr：
 
 ```text
-https://cdn.jsdelivr.net/gh/ZhnSansO/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
+https://cdn.jsdelivr.net/gh/zhnsanso/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
 ```
 
 `build` 分支已发布。本地调试也可以改用「本地浏览」选择构建产物：
@@ -46,7 +48,7 @@ registry/dist/components/video/player/sponsor-skip.js
 2. 在组件设置中确认服务器地址，默认 `https://bsb.prts.cc`。
 3. 按需修改启用类别，默认 `sponsor,selfpromo,intro,outro`。
 4. 自动跳过后会显示提示；8 秒内按 `Alt+Z` 返回原位置，本次播放不再自动跳过该片段。
-5. 设置修改后一般即时生效；如果未生效，重新开关组件。
+5. 提示、类别和主动跳转设置即时生效；服务器地址修改后重新进入视频或开关组件生效。
 
 ## 构建
 
