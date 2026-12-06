@@ -80,7 +80,7 @@ registry/dist/components/video/player/sponsor-skip.js
 
 如果 Bilibili-Evolved 不在 `../Bilibili-Evolved`，设置环境变量 `BE_DIR`。
 
-当前产物由 Bilibili-Evolved commit `5015359`（`coreVersion` 2.12.0）构建，大小约 15.1 KiB。
+当前产物由 Bilibili-Evolved commit `5015359`（`coreVersion` 2.12.0）构建，大小约 15.2 KiB。
 
 构建产物可以用 Node 冒烟测试验证：
 
