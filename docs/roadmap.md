@@ -2,34 +2,37 @@
 
 按「先能自用，再谈 PR」的顺序推进。每个里程碑独立可验收，未完成前不扩展到下一个阶段。
 
+> 当前进度：MVP 代码、构建和 Node 冒烟测试已完成；M1 / M2 的浏览器安装与实机播放验收待做。
+
 ## M0 构想
 
 - [x] 确定仓库名、组件名、目录名。
 - [x] 初始化仓库、MIT 许可和基础忽略规则。
 - [x] 编写项目概览、技术构想和路线图。
-- [ ] 复核设计中的未决问题（服务器、番剧、多 P、类别 UI）。
+- [x] 复核设计中的未决问题（服务器、番剧、多 P、类别 UI）。
 
 **验收**：文档能直接指导编码；没有需要推翻架构的疑点。
 
 ## M1 工程骨架
 
-- [ ] `src/index.ts`：`defineComponentMetadata` + 空 `entry` + `reload` / `unload` 骨架。
-- [ ] `src/index.md`：功能描述。
-- [ ] `scripts/sync.mjs`：把 `src/` 同步到 BE 组件目录。
-- [ ] `scripts/build.mjs`：生成单入口 webpack 配置、构建、复制产物。
-- [ ] 首次构建，产物落在 `registry/dist/components/video/player/sponsor-skip.js`。
+- [x] `src/index.ts`：`defineComponentMetadata` + `entry` + `reload` / `unload` 骨架。
+- [x] `src/index.md`：功能描述。
+- [x] `scripts/sync.mjs`：把 `src/` 同步到 BE 组件目录。
+- [x] `scripts/build.mjs`：调用 BE 的 `buildByEntry`、构建、复制产物。
+- [x] 首次构建，产物落在 `registry/dist/components/video/player/sponsor-skip.js`。
 - [ ] 通过功能库「链接添加」安装空组件，确认能加载、关闭、重新开启。
 
 **验收**：空组件可安装和卸载；浏览器 console 无报错；构建流程可重复执行。
 
 ## M2 MVP
 
-- [ ] `api.ts`：hash 前缀、请求封装、响应校验、缓存、并发合并。
-- [ ] BVID 解析：普通视频页；`av` 页面给出明确降级。
-- [ ] `scheduler.ts`：`timeupdate` 主循环、自然进入判断、skip、防循环、暂停/缓冲处理。
-- [ ] `options.ts`：服务器、类别、提示、标记、debug。
-- [ ] `Toast` 跳过提示 + `Alt+Z` 撤销。
-- [ ] 视频切换时清理旧状态并重新请求。
+- [x] `api.ts`：hash 前缀、请求封装、响应校验、缓存、并发合并、超时与失败冷却。
+- [x] BVID 解析：普通视频页；无 BVID 时静默降级。
+- [x] `scheduler.ts`：`timeupdate` 主循环、自然进入判断、skip、防循环、暂停/缓冲处理。
+- [x] `options.ts`：服务器、类别、提示、主动跳转、debug。
+- [x] `Toast` 跳过提示 + `Alt+Z` 撤销。
+- [x] 视频切换时清理旧状态并重新请求，多 P 按 cid 过滤。
+- [x] Node 冒烟测试：自然跳过、不重复、撤销、撤销后不再跳过。
 
 **验收**：在有片段视频上自然播放能跳过一次且不循环；无片段视频静默；暂停和手动 seek 不被强行打断；断网不刷屏。
 
@@ -40,14 +43,14 @@
 - [ ] 控制栏「撤销跳过」按钮（如果 `addControlBarButton` 合适）。
 - [ ] 类别设置改为复选框 UI（`extraOptions` 或等价方案）。
 - [ ] 请求失败、404、服务器不可用的降级提示（仅 debug）。
-- [ ] README 补充安装、设置、隐私和常见问题。
+- [x] README 补充安装、设置、隐私和常见问题。
 
 **验收**：标记位置随视频时长正确；撤销行为稳定；设置项不需要手改逗号字符串。
 
 ## M4 覆盖更多场景
 
 - [ ] 番剧 `ep` / `ss` 页面 BVID 解析。
-- [ ] 多 P 视频的片段归属验证；必要时按 cid 过滤。
+- [x] 多 P 视频的片段归属：按服务端 `cid` 过滤，缺失时回退。
 - [ ] `mute` 片段：进入静音、离开恢复，尊重用户手动静音。
 - [ ] `full` / `poi`：完整视频标签和 POI 提示（不一定跳过）。
 - [ ] `videoChange` + `urlChange` 的 SPA 场景回归。

@@ -12,7 +12,7 @@ B 站视频中经常出现赞助、软广、片头片尾、三连提示等片段
 
 - 普通视频页按 BVID 获取社区标注片段，自动跳过启用的类别。
 - 通过功能库「链接添加」安装，公开仓库负责分发与自动更新。
-- 首版即可日常使用，后续可逐步补齐静音、完整视频标签、番剧、多 P 等能力。
+- 首版即可日常使用，后续可逐步补齐静音、完整视频标签、番剧；多 P 已按 cid 过滤。
 - 源码从第一天起按 BE 组件目录、元数据、生命周期和代码风格组织，避免未来 PR 时大规模返工。
 - 保持 MIT 许可，不复制 GPL-3.0 项目的代码、样式和图标。
 
@@ -48,7 +48,7 @@ BE 组件 sponsorSkip
       │
       ├── api.ts ──► SHA-256(BVID) 前 4 位 ──► GET {server}/api/skipSegments/{prefix}
       │                                      │
-      │                                      └── 过滤 videoID / category / actionType
+      │                                      └── 过滤 videoID / cid / category / actionType
       │
       ├── scheduler.ts ◄── video 事件（timeupdate / seeking / play / pause ...）
       │        │
@@ -56,7 +56,7 @@ BE 组件 sponsorSkip
       │        ├── 命中 mute 片段 ──► 静音 / 恢复（后续）
       │        └── full / poi ──────► 仅展示（后续）
       │
-      └── ui.ts ──► 进度条标记、Toast、控制栏按钮
+      └── ui.ts ──► 进度条标记、控制栏按钮（M3 后续）
 ```
 
 核心原则：**取数据与播放决策分离**。API 层只负责返回经过校验的片段数组；调度层只做纯计算和播放器动作；UI 层只读状态，不反向决定是否跳过。
@@ -93,6 +93,8 @@ interface SponsorSegment {
   segment: [number, number]
   category: string
   actionType: ActionType
+  /** 服务端记录的分 P cid, 旧数据可能缺失 */
+  cid?: string
   locked: 0 | 1
   votes: number
   videoDuration: number
@@ -110,7 +112,8 @@ interface SegmentGroup {
 - 顶层必须是数组；`segments` 必须是数组。
 - `start` / `end` 必须是有限数字，`0 <= start < end`。
 - `end` 超过视频时长时截断到 `video.duration`；`start` 超过时长时忽略。
-- 未知 `category` / `actionType` 忽略，避免服务端新增字段导致崩溃。
+- `cid` 存在时只保留当前分 P 的片段；缺失 `cid` 的旧数据继续按 BVID 使用。
+- 未知 `category` / `actionType` 忽略，避免服务端新增字段导致崩溃；缺失 `actionType` 按 `skip` 处理。
 - `UUID` 只用于去重和撤销状态，不参与展示拼接。
 
 ### 5.4 请求实现
@@ -129,26 +132,28 @@ const loadSegments = async (url: string): Promise<unknown> =>
 ```
 
 - `monkey` 不暴露 HTTP 状态码；404、5xx 的响应体通常不是数组，统一按「无片段」处理。
-- 网络错误会 reject：最多重试一次，然后进入 30 秒冷却，不弹错误提示。
+- `monkey` 没有处理 `ontimeout`，超时后 Promise 可能永远挂起；组件额外用计时器兜底，保证重试和并发合并能结束。
+- 网络错误会 reject：最多重试一次，然后进入 30 秒失败冷却，不弹错误提示。
 - 不发送自定义 UA、Cookie 或账号信息。
 - 组件卸载时用 `generation` 令牌丢弃迟到响应；如果后续需要区分状态码做诊断，再增加一个仅调试用的 `GM_xmlhttpRequest` 包装，不进入主路径。
 
 ### 5.5 缓存
 
-- 内存 `Map<prefix, { expiresAt: number; groups: SegmentGroup[] }>`。
-- 返回数组（包括空数组）缓存 6 小时；非数组/404 按空结果缓存 10 分钟；网络错误不缓存。
+- 内存 `Map<server|prefix, { expiresAt: number; groups: SegmentGroup[] }>`。
+- 非空数组缓存 6 小时；空数组、非数组/404 缓存 10 分钟；网络错误不缓存。
 - 最多保留 100 个前缀，超出按最近最少使用淘汰。
 - 同一前缀的并发请求合并为一个 Promise。
-- 修改服务器地址时清空缓存。
+- 缓存键包含服务器地址，修改服务器后不会命中旧服务器的缓存。
 
 ## 6. 视频识别
 
 ### 6.1 BVID
 
-- 普通视频：从 `location.href` 解析 `BV[0-9A-Za-z]{10}`；`av` 页面首版不支持，后续用公开算法或 `VideoInfo` 解析。
+- 普通视频：从 `location.href` 解析 `BV1[0-9A-Za-z]{9}`；`av` 页面首版不支持，后续用公开算法或 `VideoInfo` 解析。
 - `videoChange` 回调提供 `{ aid, cid }`，用于感知换 P / 换视频；BVID 仍优先从 URL 获取，避免额外的 `view` 请求。
+- 当前分 P 的 `cid` 用于过滤服务端片段；旧数据缺少 `cid` 时回退为按 BVID 共用。
 - URL 中确实没有 BVID 时，才用 `new VideoInfo(aid).fetchInfo()` 解析；不要在每次列表浏览时请求 `view` 接口。
-- 番剧 / 多 P 的 BVID 与片段归属是未决问题，见第 13 节。
+- 番剧的 BVID 与片段归属仍待验证，见第 13 节。
 
 ### 6.2 页面范围
 
@@ -174,9 +179,11 @@ urlInclude: [...videoUrls, ...bangumiUrls]
 
 - `timeupdate`：主循环，约 4 次/秒。
 - `seeking` / `seeked`：区分用户主动跳转和跳过动作。
-- `play` / `pause` / `waiting` / `playing`：暂停或缓冲时不自动 seek。
-- `loadedmetadata` / `durationchange`：刷新进度条标记。
-- `ended`：重置本次播放状态。
+- `play` / `pause`：暂停时不自动 seek。
+- `loadedmetadata`：刷新当前时间基准。
+- 每 3 秒检查一次播放器元素是否被替换，必要时重新绑定。
+
+`waiting` / `playing` / `ended` / `durationchange` 目前未单独监听；缓冲时 `timeupdate` 自然停止，回看重播时由 `pruneSkipped` 清理旧状态。
 
 另在 `videoChange` 时重新绑定元素和状态。
 
@@ -209,7 +216,7 @@ interface SessionState {
 2. 计算 `t = video.currentTime`，找出覆盖 `t` 的启用片段。
 3. 如果没有片段，恢复静音状态（如需要），更新 `lastTime`，结束。
 4. 如果片段在 `cancelled` 中，跳过。
-5. 如果 `t` 是用户主动 seek 进来的（`lastTime` 不在片段起点之前），默认只显示提示，不自动跳过；`aggressive` 选项开启后才自动跳过。
+5. 如果 `t` 是用户主动 seek 进来的（`lastTime >= segment.start`），默认不自动跳过；`aggressive` 选项开启后才自动跳过。
 6. 如果是自然播放进入，且片段是 `skip`：
    - 合并所有与当前片段重叠的 `skip` 区间，目标时间取最大 `end`。
    - 目标时间限制在 `video.duration - 0.1` 内。
@@ -222,8 +229,9 @@ interface SessionState {
 
 - `skipped` 中的片段在 `currentTime` 离开区间前不再触发。
 - `seeking` 事件中不要再次触发跳过；等 `seeked` 后再判断。
-- 用户回看时，如果 `t < start - 1`，从 `skipped` / `cancelled` 中移除该片段，允许下一次自然进入时重新判断。
-- 视频循环播放或 `ended` 后重置 `skipped`。
+- 用户回看到片段起点前 0.5 秒以上时，从 `skipped` 中移除该片段，允许下一次自然进入时重新判断。
+- `cancelled` 在当前视频会话内保持，不因回看而清除。
+- 视频循环播放或重新播放时，`pruneSkipped` 会随 `currentTime` 回到起点清空 `skipped`。
 
 ### 7.5 撤销
 
@@ -234,7 +242,7 @@ interface SessionState {
 
 ## 8. 界面与设置
 
-### 8.1 进度条标记
+### 8.1 进度条标记（M3 后续）
 
 - 容器：`playerAgent.query.control.progress()`。
 - 每个片段创建一个绝对定位的 `div`，`left = start / duration * 100%`，`width = (end - start) / duration * 100%`。
@@ -255,11 +263,10 @@ interface SessionState {
 | `server` | string | `https://bsb.prts.cc` | 兼容 SponsorBlock API 的服务器 |
 | `enabledCategories` | string | `sponsor,selfpromo,intro,outro` | 逗号分隔的类别列表 |
 | `showNotice` | boolean | `true` | 跳过时显示提示 |
-| `showMarkers` | boolean | `true` | 在进度条显示片段标记 |
 | `aggressive` | boolean | `false` | 用户主动 seek 进片段时也自动跳过 |
 | `debug` | boolean | `false` | 输出调试日志 |
 
-类别多选首版用逗号分隔字符串，避免大量独立布尔选项；后续用 `extraOptions` 的自定义 Vue 组件替换为复选框。服务器地址需校验 `http(s)://`，允许 `http://localhost` 用于本地测试。
+类别多选首版用逗号分隔字符串，避免大量独立布尔选项；后续用 `extraOptions` 的自定义 Vue 组件替换为复选框。服务器地址需校验 `http(s)://`，允许 `http://localhost` 用于本地测试。进度条标记的 `showMarkers` 选项属于 M3，当前版本尚未提供。
 
 ## 9. 生命周期与清理
 
@@ -284,14 +291,16 @@ interface SessionState {
 registry/lib/components/video/player/sponsor-skip/
 ├── index.ts          # defineComponentMetadata、entry、reload、unload
 ├── index.md          # 功能描述（自动注入 description）
-├── api.ts            # hash、请求、校验、缓存
-├── types.ts          # 协议与会话类型
-├── scheduler.ts      # 片段筛选、区间合并、播放状态机
-├── ui.ts             # 进度条标记、Toast、控制栏按钮
+├── api.ts            # hash、请求、校验、缓存、失败冷却
+├── bvid.ts           # URL / 页面状态解析 BVID
+├── types.ts          # 协议类型
+├── scheduler.ts      # 片段筛选、区间合并、播放状态机、撤销
 ├── options.ts        # defineOptionsMetadata 与默认值
-├── constants.ts      # 类别、默认服务器、颜色映射
-└── style.scss        # 标记与提示的固定样式
+├── constants.ts      # 类别、默认服务器、TTL、提示时长
+└── utils.ts          # 服务器与类别解析、时间格式化
 ```
+
+M3 再加入 `ui.ts` 与 `style.scss`，用于进度条标记和控制栏按钮。
 
 本仓库的 `src/` 与上述目录一一对应；`scripts/` 负责把源码同步进 BE 克隆并构建。
 
@@ -316,19 +325,19 @@ https://cdn.jsdelivr.net/gh/<owner>/bilibili-evolved-sponsor-skip@build/registry
 ### 11.2 构建流程
 
 1. 将 `src/*` 同步到 `$BE_DIR/registry/lib/components/video/player/sponsor-skip/`。
-2. 在 BE 仓库生成一个单入口 webpack 配置：
+2. 在 BE 仓库生成一个单入口构建脚本，调用 `buildByEntry`：
 
 ```ts
 import { buildByEntry } from './registry/webpack/config'
 
-export default buildByEntry({
+const config = buildByEntry({
   src: './registry/lib/components/',
   type: 'component',
   entry: './registry/lib/components/video/player/sponsor-skip/index.ts',
 })
 ```
 
-3. 在 BE 根目录运行 `pnpm exec webpack --config <临时配置>`。
+3. 用 BE 自带的 `tsx` 执行脚本，走 BE 的 webpack 配置构建。
 4. 产物位于 `registry/dist/components/video/player/sponsor-skip.js`，复制回本仓库的 `registry/dist/`。
 5. 在 `build` 分支使用 `git add -f` 提交产物（`registry/dist/` 在 `main` 的 `.gitignore` 中）。
 
@@ -346,7 +355,7 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 ### 12.1 纯函数测试
 
 - SHA-256 前缀：固定 BVID 得到固定 4 位结果。
-- 响应校验：缺失字段、非法时间、未知类别、超长 `end`。
+- 响应校验：缺失字段、非法时间、未知类别、超长 `end`、cid 过滤。
 - 区间合并：重叠、相邻、嵌套片段。
 - 状态判断：自然进入、用户 seek 进入、暂停、撤销、回看重置。
 
@@ -356,14 +365,14 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 | --- | --- |
 | 有片段视频 | 自然进入片段时跳过一次，显示提示 |
 | 无片段视频 | 无请求错误提示、无标记、无 console 报错 |
-| 暂停在片段内 | 不自动 seek；恢复播放后按规则处理 |
-| 用户 seek 进片段 | 默认只提示，不自动跳过 |
-| `Alt+Z` 撤销 | 回到原位置，本次播放不再自动跳过该片段 |
-| 切换视频 / 换 P | 旧标记和监听清理，新视频重新请求 |
+| 暂停在片段内 | 恢复播放时若仍在片段内，默认不自动 seek（避免覆盖用户操作） |
+| 用户 seek 进片段 | 默认不自动跳过；`aggressive` 打开后才跳 |
+| `Alt+Z` 撤销 | 回到跳过前的位置，本次会话不再自动跳过该片段 |
+| 切换视频 / 换 P | 旧监听清理，新视频重新请求；多 P 按 cid 过滤 |
 | 关闭再开启组件 | 不重复绑定、不重复跳过 |
 | 刷新页面 | 正常加载，缓存未命中时只请求一次 |
-| 服务器 404 / 超时 | 静默降级，不刷屏、不无限重试 |
-| 番剧 / 多 P（后续） | 按未决方案验证 |
+| 服务器 404 / 超时 | 静默降级，不刷屏、失败冷却避免重复请求 |
+| 番剧（后续） | 按未决方案验证 |
 
 示例视频可用 `BV1bY4y1v7Mb`（原插件 README 提供的测试视频），片段数据可能随时间变化。
 
@@ -379,7 +388,8 @@ BE 构建会自动注入 `coreVersion` 和 `commitHash`。组件只能在不高�
 | --- | --- |
 | GPL 污染 | 只按公开 API 和文档重写；不复制代码、样式、图标；提交前检查相似度。 |
 | 默认服务器可用性 / 条款 | 服务器可配置；README 说明第三方数据；必要时自建服务端。 |
-| 番剧 / 多 P 的片段归属 | 首版不支持；用 `BV1...` 多 P 和番剧 ep 实测后再决定是否用 cid 过滤。 |
+| 番剧的片段归属 | 首版不支持；实测 ep / ss 的 BVID 与片段数据后再决定是否加入 `bangumiUrls`。 |
+| 多 P 的片段归属 | 已按 `cid` 过滤；缺少 `cid` 的旧数据仍会回退为按 BVID 共用。 |
 | 播放器 DOM / A-B 测试 | 使用 `playerAgent`，不写死选择器；标记失败时降级为仅跳过。 |
 | 自动跳过打扰用户 | 默认只在自然播放进入时跳；提供撤销和关闭类别。 |
 | 请求频率 / 429 | 前缀缓存、并发合并、失败冷却；不在 `timeupdate` 中发请求。 |

@@ -1,44 +1,94 @@
 # bilibili-evolved-sponsor-skip
 
-非官方 [Bilibili-Evolved](https://github.com/the1812/Bilibili-Evolved) 组件：从 SponsorBlock 兼容服务获取 B 站视频的赞助/广告等片段标记，并在播放时自动跳过。
+非官方 [Bilibili-Evolved](https://github.com/the1812/Bilibili-Evolved) 组件：从兼容 SponsorBlock API 的服务获取 B 站视频的社区标注片段，在自然播放进入启用的片段时自动跳过。
 
-> 当前状态：**构想/设计阶段**，尚未实现。仓库暂时只有设计文档。
+> 当前状态：**MVP 已实现并成功构建**，Node 冒烟测试通过，等待功能库安装后的浏览器实测。
 
-## 目标
+## 功能
 
-- 自用优先：通过功能库「链接添加」安装，公开仓库负责分发与自动更新。
-- 源码从第一天起按 Bilibili-Evolved 组件规范组织，未来可以整理成 PR。
-- 不复制 GPL-3.0 的 BilibiliSponsorBlock/plugin 代码，保持 MIT 许可。
-
-## 计划功能
-
-首版（MVP）：
-
-- 普通视频页按 BVID 获取片段
-- 自动跳过 `sponsor` 等类别的 `skip` 片段
-- 设置：服务器地址、启用类别、提示开关
-- 跳过提示与撤销
-- 请求缓存与失败降级
-
-后续：
-
-- 进度条片段标记与撤销按钮
-- 番剧、多 P、静音片段、完整视频标签
-- 类别复选框设置页
+- 普通视频页按 BVID 查询片段，支持多 P 按 cid 过滤
+- 自动跳过 `sponsor`、`selfpromo`、`intro`、`outro` 等启用的 `skip` 片段
+- 跳过提示，8 秒内按 `Alt+Z` 撤销
+- 合并重叠片段，避免连续多次跳转
+- 可配置服务器地址、启用类别、提示、主动跳转策略
+- 内存缓存、并发请求合并、超时兜底、失败重试与 30 秒失败冷却
 
 ## 非目标
 
 - 不破解大会员/付费内容，不绕过地区限制或风控
-- 不移植原扩展的 background/options/popup 架构
-- 首版不支持直播、移动端、番剧与多 P（后续评估）
+- 不移植原扩展的 background / options / popup 架构
+- 首版不处理直播、移动端、番剧
+- 暂不支持片段提交、投票、静音、完整视频标签、进度条标记
 
-## 安装（待实现）
+## 安装
 
-构建产物会发布到 `build` 分支：
+构建产物发布到 `build` 分支后，在 Bilibili-Evolved 设置 → 功能库 → 链接添加：
 
 ```text
-https://raw.githubusercontent.com/<owner>/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
+https://raw.githubusercontent.com/ZhnSansO/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
 ```
+
+也可以使用 jsDelivr：
+
+```text
+https://cdn.jsdelivr.net/gh/ZhnSansO/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
+```
+
+`build` 分支尚未发布。本地调试可以先用「本地浏览」选择构建产物：
+
+```text
+registry/dist/components/video/player/sponsor-skip.js
+```
+
+## 使用
+
+1. 安装并启用「赞助片段跳过」。
+2. 在组件设置中确认服务器地址，默认 `https://bsb.prts.cc`。
+3. 按需修改启用类别，默认 `sponsor,selfpromo,intro,outro`。
+4. 自动跳过后会显示提示；8 秒内按 `Alt+Z` 返回原位置，本次播放不再自动跳过该片段。
+5. 设置修改后一般即时生效；如果未生效，重新开关组件。
+
+## 构建
+
+需要本地克隆 Bilibili-Evolved 并安装依赖：
+
+```powershell
+git clone https://github.com/the1812/Bilibili-Evolved.git
+cd Bilibili-Evolved
+pnpm install
+```
+
+然后在本仓库运行：
+
+```powershell
+pnpm build
+```
+
+或直接使用 Node：
+
+```powershell
+node scripts/build.mjs
+```
+
+脚本会把 `src/` 同步到 Bilibili-Evolved 的组件目录，调用其 webpack 配置构建，并把产物复制到：
+
+```text
+registry/dist/components/video/player/sponsor-skip.js
+```
+
+如果 Bilibili-Evolved 不在 `../Bilibili-Evolved`，设置环境变量 `BE_DIR`。
+
+## 已知限制
+
+- 番剧、直播与移动端暂不支持。
+- 多 P 依赖服务端片段中的 `cid`；旧数据缺少 `cid` 时仍可能跨分 P 共用。
+- 目前只处理 `skip`，不处理 `mute`、`full`、`poi`，也没有进度条标记。
+- 撤销提示使用 Toast 文案，`Alt+Z` 是唯一撤销入口。
+
+
+## 隐私
+
+请求只发送 BVID 的 SHA-256 前 4 位，不发送完整 BVID、Cookie、账号信息或观看记录。片段数据来自第三方服务，可用性与准确性不作保证。
 
 ## 开发
 
@@ -46,4 +96,4 @@ https://raw.githubusercontent.com/<owner>/bilibili-evolved-sponsor-skip/build/re
 
 ## 许可与声明
 
-MIT。本项目与 SponsorBlock、BilibiliSponsorBlock、哔哩哔哩均无隶属关系。片段数据来自第三方服务，可用性与准确性不作保证。
+MIT。本项目与 SponsorBlock、BilibiliSponsorBlock、哔哩哔哩均无隶属关系。
