@@ -60,8 +60,8 @@
 
 ## M5 公开发布
 
-- [ ] `build` 分支发布产物，README 写入安装链接。
-- [ ] 记录构建使用的 BE 版本和 `coreVersion`。
+- [x] `build` 分支发布产物，README 写入安装链接。
+- [x] 记录构建使用的 BE 版本和 `coreVersion`。
 - [ ] GitHub Actions：固定 BE 版本，自动构建并更新 `build` 分支。
 - [ ] 在干净浏览器配置中从零安装验证。
 - [ ] 观察一周自用稳定性，修复高频问题。

@@ -313,13 +313,13 @@ M3 再加入 `ui.ts` 与 `style.scss`，用于进度条标记和控制栏按钮�
 - 安装链接：
 
 ```text
-https://raw.githubusercontent.com/<owner>/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
+https://raw.githubusercontent.com/zhnsanso/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
 ```
 
 - 如果使用 jsDelivr：
 
 ```text
-https://cdn.jsdelivr.net/gh/<owner>/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
+https://cdn.jsdelivr.net/gh/zhnsanso/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
 ```
 
 ### 11.2 构建流程

@@ -22,7 +22,7 @@
 
 ## 安装
 
-构建产物发布到 `build` 分支后，在 Bilibili-Evolved 设置 → 功能库 → 链接添加：
+在 Bilibili-Evolved 设置 → 功能库 → 链接添加填入：
 
 ```text
 https://raw.githubusercontent.com/ZhnSansO/bilibili-evolved-sponsor-skip/build/registry/dist/components/video/player/sponsor-skip.js
@@ -34,7 +34,7 @@ https://raw.githubusercontent.com/ZhnSansO/bilibili-evolved-sponsor-skip/build/r
 https://cdn.jsdelivr.net/gh/ZhnSansO/bilibili-evolved-sponsor-skip@build/registry/dist/components/video/player/sponsor-skip.js
 ```
 
-`build` 分支尚未发布。本地调试可以先用「本地浏览」选择构建产物：
+`build` 分支已发布。本地调试也可以改用「本地浏览」选择构建产物：
 
 ```text
 registry/dist/components/video/player/sponsor-skip.js
@@ -77,6 +77,8 @@ registry/dist/components/video/player/sponsor-skip.js
 ```
 
 如果 Bilibili-Evolved 不在 `../Bilibili-Evolved`，设置环境变量 `BE_DIR`。
+
+当前产物由 Bilibili-Evolved commit `5015359`（`coreVersion` 2.12.0）构建，大小约 15.1 KiB。
 
 构建产物可以用 Node 冒烟测试验证：
 
