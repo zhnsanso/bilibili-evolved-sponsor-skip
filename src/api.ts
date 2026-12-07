@@ -1,11 +1,6 @@
 import { monkey } from '@/core/ajax'
-import {
-  CACHE_EMPTY_TTL,
-  CACHE_LIMIT,
-  CACHE_SUCCESS_TTL,
-  FAILURE_COOLDOWN,
-  REQUEST_TIMEOUT,
-} from './constants'
+import { CACHE_EMPTY_TTL, CACHE_LIMIT, CACHE_SUCCESS_TTL, REQUEST_TIMEOUT } from './constants'
+import { getServerCooldown, noteServerFailure, noteServerSuccess } from './server-health'
 import type { SponsorActionType, SponsorSegment, SponsorSegmentGroup } from './types'
 
 interface CacheEntry {
@@ -13,12 +8,20 @@ interface CacheEntry {
   groups: SponsorSegmentGroup[]
 }
 
+interface HttpResponse {
+  status: number
+  data: unknown
+}
+
+interface RequestHandle {
+  abort?: () => void
+}
+
+type GmRequest = (details: Record<string, unknown>) => RequestHandle
+
 const groupsCache = new Map<string, CacheEntry>()
 const pendingRequests = new Map<string, Promise<SponsorSegmentGroup[]>>()
-const failureUntil = new Map<string, number>()
 const prefixCache = new Map<string, string>()
-
-const delay = (ms: number) => new Promise<void>(resolve => window.setTimeout(resolve, ms))
 
 /**
  * `monkey` 没有处理 `ontimeout`, 超时后 Promise 可能永远挂起.
@@ -138,6 +141,7 @@ const parseSegment = (value: unknown, bvid: string): SponsorSegment | null => {
     category: raw.category,
     actionType,
     cid,
+    source: 'community',
   }
 }
 
@@ -152,7 +156,49 @@ const parseResponse = (value: unknown): unknown => {
   }
 }
 
-const requestOnce = async (url: string): Promise<SponsorSegmentGroup[]> => {
+const getGmRequest = (): GmRequest | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+  const request = (window as any).GM_xmlhttpRequest
+  return typeof request === 'function' ? (request as GmRequest) : null
+}
+
+type FetchLike = (url: string, init: RequestInit) => Promise<Response>
+
+const getFetch = (): FetchLike | null => {
+  if (typeof window === 'undefined') {
+    return null
+  }
+  const fetchFn = (window as any).fetch
+  return typeof fetchFn === 'function' ? (fetchFn as FetchLike) : null
+}
+
+/**
+ * 使用页面 fetch 读取完整响应.
+ *
+ * 两个服务器都返回 `Access-Control-Allow-Origin: *`, 因此可以直接拿到
+ * 状态码, 从而区分 404 和 5xx. 页面 CSP 或网络导致 fetch 失败时,
+ * 调用方会继续尝试 GM_xmlhttpRequest 和 monkey.
+ */
+const requestWithFetch = async (fetchFn: FetchLike, url: string): Promise<HttpResponse> => {
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), REQUEST_TIMEOUT)
+  try {
+    const response = await fetchFn(url, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+    const text = await response.text()
+    return { status: response.status, data: parseResponse(text) }
+  } finally {
+    window.clearTimeout(timer)
+  }
+}
+
+const requestWithMonkey = async (url: string): Promise<HttpResponse> => {
   const response = await withTimeout(
     monkey<unknown>({
       method: 'GET',
@@ -163,18 +209,103 @@ const requestOnce = async (url: string): Promise<SponsorSegmentGroup[]> => {
     REQUEST_TIMEOUT + 1000,
   )
   const data = parseResponse(response)
-  if (!Array.isArray(data)) {
-    return []
-  }
-  return data.filter(isSegmentGroup)
+  // `monkey` 不暴露状态码. 数组视为成功, 其余按「没有片段」处理.
+  return { status: Array.isArray(data) ? 200 : 404, data }
 }
 
-const requestWithRetry = async (url: string): Promise<SponsorSegmentGroup[]> => {
+/**
+ * 读取完整响应, 以便区分 404 和 5xx.
+ *
+ * 优先使用页面 fetch (CORS 允许), 其次 `GM_xmlhttpRequest`, 最后退回
+ * 只能拿到响应体的 `monkey`. 前两者失败通常是 CSP 或网络限制, 换一种
+ * 方式仍可能成功.
+ */
+const requestWithStatus = async (url: string): Promise<HttpResponse> => {
+  const fetchFn = getFetch()
+  if (fetchFn) {
+    try {
+      return await requestWithFetch(fetchFn, url)
+    } catch (error) {
+      if ((error as { name?: unknown })?.name === 'AbortError') {
+        throw error
+      }
+      // 页面 CSP 或跨域限制导致 fetch 失败时, 继续尝试油猴请求.
+    }
+  }
+
+  const gmRequest = getGmRequest()
+  if (!gmRequest) {
+    return requestWithMonkey(url)
+  }
+  return new Promise<HttpResponse>((resolve, reject) => {
+    let settled = false
+    let handle: RequestHandle | null = null
+    let timer = 0
+    const finish = (callback: () => void) => {
+      if (settled) {
+        return
+      }
+      settled = true
+      window.clearTimeout(timer)
+      callback()
+    }
+    timer = window.setTimeout(() => {
+      try {
+        handle?.abort?.()
+      } catch {
+        // 忽略 abort 失败
+      }
+      finish(() => reject(new Error(`请求超时 (${REQUEST_TIMEOUT}ms)`)))
+    }, REQUEST_TIMEOUT + 1000)
+    try {
+      handle = gmRequest({
+        method: 'GET',
+        url,
+        timeout: REQUEST_TIMEOUT,
+        responseType: 'json',
+        nocache: true,
+        onload: (response: any) =>
+          finish(() =>
+            resolve({
+              status:
+                typeof response?.status === 'number' && response.status >= 0
+                  ? response.status
+                  : 200,
+              data: parseResponse(response?.response),
+            }),
+          ),
+        onerror: () => finish(() => reject(new Error('网络错误'))),
+        ontimeout: () => finish(() => reject(new Error('请求超时'))),
+        onabort: () => finish(() => reject(new Error('请求已中止'))),
+      })
+    } catch (error) {
+      finish(() => reject(error))
+    }
+  })
+}
+
+interface ServerResult {
+  groups?: SponsorSegmentGroup[]
+  error?: string
+}
+
+const requestServer = async (server: string, prefix: string): Promise<ServerResult> => {
+  const url = `${server}/api/skipSegments/${prefix}`
   try {
-    return await requestOnce(url)
-  } catch {
-    await delay(800)
-    return requestOnce(url)
+    const response = await requestWithStatus(url)
+    if (response.status === 404) {
+      return { groups: [] }
+    }
+    if (response.status >= 200 && response.status < 300) {
+      const data = parseResponse(response.data)
+      if (Array.isArray(data)) {
+        return { groups: data.filter(isSegmentGroup) }
+      }
+      return { error: `HTTP ${response.status} 响应格式无效` }
+    }
+    return { error: `HTTP ${response.status}` }
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) }
   }
 }
 
@@ -188,22 +319,14 @@ const trimMap = <T>(map: Map<string, T>) => {
   }
 }
 
-const loadGroups = (server: string, prefix: string): Promise<SponsorSegmentGroup[]> => {
-  const key = `${server}|${prefix}`
+const loadGroups = async (servers: string[], prefix: string): Promise<SponsorSegmentGroup[]> => {
+  const key = `${servers.join('|')}|${prefix}`
   const cached = groupsCache.get(key)
   if (cached) {
     if (cached.expiresAt > Date.now()) {
-      return Promise.resolve(cached.groups)
+      return cached.groups
     }
     groupsCache.delete(key)
-  }
-
-  const cooldown = failureUntil.get(key)
-  if (cooldown !== undefined) {
-    if (cooldown > Date.now()) {
-      return Promise.reject(new Error('服务器请求处于失败冷却期'))
-    }
-    failureUntil.delete(key)
   }
 
   const pending = pendingRequests.get(key)
@@ -211,43 +334,55 @@ const loadGroups = (server: string, prefix: string): Promise<SponsorSegmentGroup
     return pending
   }
 
-  const request = requestWithRetry(`${server}/api/skipSegments/${prefix}`)
-    .then(groups => {
-      failureUntil.delete(key)
-      groupsCache.delete(key)
-      groupsCache.set(key, {
-        groups,
-        expiresAt: Date.now() + (groups.length > 0 ? CACHE_SUCCESS_TTL : CACHE_EMPTY_TTL),
-      })
-      trimMap(groupsCache)
-      return groups
-    })
-    .catch((error: unknown) => {
-      failureUntil.set(key, Date.now() + FAILURE_COOLDOWN)
-      trimMap(failureUntil)
-      throw error
-    })
-    .finally(() => {
-      pendingRequests.delete(key)
-    })
+  const request = (async () => {
+    const available = servers.filter(server => getServerCooldown(server) <= Date.now())
+    if (available.length === 0) {
+      throw new Error('所有服务器均处于失败冷却期')
+    }
+    const failures: string[] = []
+    for (const server of available) {
+      const result = await requestServer(server, prefix)
+      if (result.groups) {
+        noteServerSuccess(server)
+        const { groups } = result
+        groupsCache.delete(key)
+        groupsCache.set(key, {
+          groups,
+          expiresAt: Date.now() + (groups.length > 0 ? CACHE_SUCCESS_TTL : CACHE_EMPTY_TTL),
+        })
+        trimMap(groupsCache)
+        return groups
+      }
+      noteServerFailure(server)
+      failures.push(`${server}: ${result.error ?? '未知错误'}`)
+    }
+    throw new Error(`片段请求失败: ${failures.join('; ')}`)
+  })()
 
   pendingRequests.set(key, request)
-  return request
+  try {
+    return await request
+  } finally {
+    pendingRequests.delete(key)
+  }
 }
 
 /**
  * 获取某个 BVID 可执行的 `skip` / `mute` 片段.
  *
  * 只向服务器发送 BVID 的 SHA-256 前 4 位, 并在本地按完整 BVID 过滤.
- * `full` / `poi` 不包含时间范围或不需要自动处理, 直接忽略.
+ * 按服务器列表顺序尝试; 404 表示没有片段, 不再询问后面的镜像.
  */
 export const fetchSegmentsForBvid = async (
   bvid: string,
-  server: string,
+  servers: string[],
   cid?: string,
 ): Promise<SponsorSegment[]> => {
+  if (servers.length === 0) {
+    return []
+  }
   const prefix = await getBvidPrefix(bvid)
-  const groups = await loadGroups(server, prefix)
+  const groups = await loadGroups(servers, prefix)
   const group = groups.find(item => item.videoID === bvid)
   if (!group) {
     return []

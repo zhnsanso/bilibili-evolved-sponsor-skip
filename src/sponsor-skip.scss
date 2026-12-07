@@ -5,9 +5,10 @@
   bottom: 76px;
   z-index: 100;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 12px;
-  max-width: min(420px, calc(100% - 32px));
+  gap: 8px 12px;
+  max-width: min(460px, calc(100% - 32px));
   padding: 10px 12px 13px;
   border: 1px solid var(--be-color-card-border, #444);
   border-left: 3px solid #00d1b2;
@@ -27,17 +28,68 @@
   &--mute {
     border-left-color: #ff9900;
   }
+
+  &--advance {
+    border-left-color: #00aeec;
+  }
+
+  &--manual {
+    border-left-color: #cc00ff;
+  }
+
+  &--info {
+    border-left-color: #a0a0a0;
+  }
+
+  // 迷你: 只保留一行标题, 去掉补充说明
+  &--mini {
+    padding: 7px 10px 9px;
+    font-size: 12px;
+
+    .sponsor-skip-notice-detail {
+      display: none;
+    }
+  }
+
+  // 淡化: 更低对比度, 尽量不遮挡画面
+  &--faded {
+    border-color: transparent;
+    background: rgba(0, 0, 0, 0.55);
+    box-shadow: none;
+    opacity: 0.75;
+  }
+}
+
+.sponsor-skip-notice-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 
 .sponsor-skip-notice-text {
-  flex: 1;
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+
+  .sponsor-skip-notice--mini & {
+    white-space: normal;
+  }
 }
 
-.sponsor-skip-notice-undo {
+.sponsor-skip-notice-detail {
+  opacity: 0.7;
+  font-size: 12px;
+}
+
+.sponsor-skip-notice-buttons {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+
+.sponsor-skip-notice-button {
   flex: none;
   padding: 3px 10px;
   border: 1px solid #00aeec;
@@ -46,11 +98,32 @@
   color: #00aeec;
   font-size: 12px;
   line-height: 1.5;
+  white-space: nowrap;
   cursor: pointer;
   pointer-events: auto;
 
   &:hover {
     background: #00aeec;
+    color: #fff;
+  }
+
+  &--primary {
+    background: #00aeec;
+    color: #fff;
+
+    &:hover {
+      background: #00c0ff;
+    }
+  }
+}
+
+.sponsor-skip-notice--mute .sponsor-skip-notice-button {
+  border-color: #ff9900;
+  color: #ff9900;
+
+  &:hover,
+  &--primary {
+    background: #ff9900;
     color: #fff;
   }
 }
@@ -69,6 +142,18 @@
 
 .sponsor-skip-notice--mute .sponsor-skip-notice-countdown {
   background: #ff9900;
+}
+
+.sponsor-skip-notice--advance .sponsor-skip-notice-countdown {
+  background: #00aeec;
+}
+
+.sponsor-skip-notice--manual .sponsor-skip-notice-countdown {
+  background: #cc00ff;
+}
+
+.sponsor-skip-notice--info .sponsor-skip-notice-countdown {
+  background: #a0a0a0;
 }
 
 @media (max-width: 640px) {
@@ -97,9 +182,25 @@
   border-radius: 1px;
   background: var(--sponsor-skip-marker-color, #00d1b2);
   opacity: 0.85;
+  transition: opacity 0.15s ease-out, box-shadow 0.15s ease-out;
 
   &--mute {
     opacity: 0.55;
+  }
+
+  // 仅提示 / 手动模式用更低的透明度, 与自动处理区分开
+  &--mode-overlay {
+    opacity: 0.3;
+  }
+
+  &--mode-manual {
+    opacity: 0.45;
+  }
+
+  &--active {
+    z-index: 1;
+    opacity: 1;
+    box-shadow: 0 0 3px 1px var(--sponsor-skip-marker-color, #00d1b2);
   }
 }
 
@@ -135,6 +236,14 @@
   --sponsor-skip-marker-color: #ff9900;
 }
 
+.sponsor-skip-marker--padding {
+  --sponsor-skip-marker-color: #00ff16;
+}
+
+.sponsor-skip-marker--jumpscare {
+  --sponsor-skip-marker-color: #ff3333;
+}
+
 .sponsor-skip-marker--poi-highlight {
   --sponsor-skip-marker-color: #ff1684;
 }
@@ -145,6 +254,29 @@
 
 .sponsor-skip-marker--other {
   --sponsor-skip-marker-color: #00d1b2;
+}
+
+// 悬浮提示: 由进度条上的 pointermove 驱动, 自身不拦截鼠标
+.sponsor-skip-marker-tooltip {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  z-index: 20;
+  max-width: min(320px, 80%);
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.78);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1.4;
+  white-space: nowrap;
+  transform: translateX(-50%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease-out;
+
+  &--visible {
+    opacity: 1;
+  }
 }
 
 @keyframes sponsor-skip-notice-in {

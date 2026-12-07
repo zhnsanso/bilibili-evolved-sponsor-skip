@@ -2,15 +2,29 @@ import { playerAgent } from '@/components/video/player-agent'
 import { videoChange } from '@/core/observer'
 import { Toast } from '@/core/toast'
 import { fetchSegmentsForBvid } from './api'
-import { getCurrentCid, resolveBvid, toCid } from './bvid'
-import { CATEGORY_LABELS, UNDO_WINDOW } from './constants'
-import { SponsorMarkers } from './markers'
-import { SponsorNotice } from './notice'
+import { getCurrentCid, getUploaderMid, resolveBvid, toCid } from './bvid'
+import {
+  CATEGORY_LABELS,
+  SKIP_NOW_WINDOW,
+  UNDO_WINDOW,
+  UPLOADER_GUARD_WINDOW,
+  UPLOADER_START_WINDOW,
+} from './constants'
+import { SponsorMarkers, type MarkerSegment } from './markers'
+import { SponsorNotice, type NoticeAction, type NoticeButton } from './notice'
 import type { SponsorSkipOptions } from './options'
-import type { SponsorSegment } from './types'
-import { formatTime, normalizeServer, parseCategories } from './utils'
+import type { CategoryMode, NoticeStyle, SponsorSegment } from './types'
+import {
+  filterShortSegments,
+  formatTime,
+  parseCategoryModes,
+  parseServers,
+  parseUploaderRules,
+  toNonNegativeNumber,
+} from './utils'
 
 type SegmentAction = 'skip' | 'mute'
+type ActiveKind = 'manual' | 'advance' | 'overlay' | 'post'
 
 interface LastAction {
   kind: SegmentAction
@@ -25,6 +39,13 @@ interface MuteState {
   until: number
   /** 进入片段前的静音状态, 离开时恢复 */
   wasMuted: boolean
+  /** 用户通过手动模式启动 */
+  manual: boolean
+}
+
+interface ActiveNotice {
+  kind: ActiveKind
+  id: string
 }
 
 export class SponsorSkipper {
@@ -37,17 +58,27 @@ export class SponsorSkipper {
   private generation = 0
   private bvid: string | null = null
   private cid: string | null = null
+  private uploaderMid: string | null = null
 
+  private rawSegments: SponsorSegment[] = []
   private segments: SponsorSegment[] = []
+  private uploaderSegment: SponsorSegment | null = null
+  private modes = new Map<string, CategoryMode>()
+  private uploaderRules = new Map<string, number>()
+  private settingsKeyValue = ''
+
   private cancelled = new Set<string>()
   private skipped = new Set<string>()
+  private advanceShown = new Set<string>()
+  private overlayShown = new Set<string>()
+
   private lastTime = -1
   private lastAction: LastAction | null = null
   private muteState: MuteState | null = null
-
-  private categoriesSource = ''
-  private categories = new Set<string>()
-  private uiOptionsSource = ''
+  private activeNotice: ActiveNotice | null = null
+  private undoNoticeUntil = 0
+  private uploaderGuardUntil = 0
+  private uploaderRetries = 0
 
   private boundElement: HTMLElement | null = null
   private seeking = false
@@ -59,14 +90,11 @@ export class SponsorSkipper {
 
   constructor(options: SponsorSkipOptions) {
     this.options = options
-    this.categoriesSource =
-      typeof options.enabledCategories === 'string' ? options.enabledCategories : ''
-    this.categories = parseCategories(options.enabledCategories)
-    this.uiOptionsSource = this.uiOptionsKey()
     this.notice = new SponsorNotice(async () => {
       const area = await playerAgent.query.playerArea()
       return area ?? null
     })
+    this.refreshSettings(true)
   }
 
   start() {
@@ -97,12 +125,18 @@ export class SponsorSkipper {
     this.seekingTimer = 0
     this.skipTimer = 0
     this.restoreMute()
+    this.hideNotice()
     this.notice.dispose()
     this.markers.dispose()
     this.unbindVideo()
+    this.rawSegments = []
     this.segments = []
+    this.uploaderSegment = null
+    this.uploaderMid = null
     this.cancelled.clear()
     this.skipped.clear()
+    this.advanceShown.clear()
+    this.overlayShown.clear()
     this.lastAction = null
     this.bvid = null
     this.cid = null
@@ -116,18 +150,26 @@ export class SponsorSkipper {
     const generation = ++this.generation
 
     this.restoreMute()
-    this.notice.hide()
+    this.hideNotice()
     this.markers.cancel()
     this.bvid = resolveBvid(aid)
     this.cid = toCid(cid) ?? getCurrentCid()
+    this.uploaderMid = null
+    this.rawSegments = []
     this.segments = []
+    this.uploaderSegment = null
+    this.uploaderGuardUntil = 0
+    this.uploaderRetries = 0
     this.cancelled.clear()
     this.skipped.clear()
+    this.advanceShown.clear()
+    this.overlayShown.clear()
     this.lastAction = null
     this.seeking = false
     this.clearSkipTimer()
     this.unbindVideo()
     this.lastTime = this.initialLastTime(this.getCurrentTime())
+    this.refreshSettings(true)
 
     if (!this.bvid) {
       this.log('当前页面没有可解析的 BVID')
@@ -139,15 +181,20 @@ export class SponsorSkipper {
     })
 
     try {
-      const server = normalizeServer(this.options.server)
-      const segments = await fetchSegmentsForBvid(this.bvid, server, this.cid ?? undefined)
+      const servers = parseServers(this.options.servers, this.options.server)
+      const segments = await fetchSegmentsForBvid(this.bvid, servers, this.cid ?? undefined)
       if (this.disposed || generation !== this.generation) {
         return
       }
-      this.segments = segments
-      this.lastTime = this.initialLastTime(this.getCurrentTime())
+      this.rawSegments = segments
+      this.rebuildSegments()
       this.refreshMarkers()
-      this.log(`BVID ${this.bvid} CID ${this.cid ?? '未知'} 加载 ${segments.length} 个片段`)
+      this.lastTime = this.initialLastTime(this.getCurrentTime())
+      this.log(
+        `BVID ${this.bvid} CID ${this.cid ?? '未知'} 加载 ${segments.length} 个片段 (${servers.join(
+          ', ',
+        )})`,
+      )
     } catch (error) {
       if (!this.disposed && generation === this.generation) {
         this.log(`BVID ${this.bvid} 片段加载失败`, error)
@@ -159,6 +206,7 @@ export class SponsorSkipper {
     if (this.disposed || !this.bvid) {
       return
     }
+    this.resolveUploaderMid()
     const current = playerAgent.query.video.element.sync()
     if (current && current !== this.boundElement) {
       this.bindVideo(this.generation).catch((error: unknown) => {
@@ -169,6 +217,17 @@ export class SponsorSkipper {
     if (this.markers.needsRemount()) {
       this.refreshMarkers()
     }
+  }
+
+  private resolveUploaderMid() {
+    const mid = getUploaderMid(this.bvid)
+    if (!mid || mid === this.uploaderMid) {
+      return
+    }
+    this.uploaderMid = mid
+    this.rebuildSegments()
+    this.refreshMarkers()
+    this.log(`解析到 UP 主 mid: ${mid}`)
   }
 
   private async bindVideo(generation: number) {
@@ -245,6 +304,7 @@ export class SponsorSkipper {
   }
 
   private onLoadedMetadata = () => {
+    this.resolveUploaderMid()
     this.lastTime = this.initialLastTime(this.getCurrentTime())
     this.refreshMarkers()
   }
@@ -266,7 +326,7 @@ export class SponsorSkipper {
     this.muteState = null
     if (this.lastAction?.kind === 'mute') {
       this.lastAction = null
-      this.notice.hide()
+      this.hideNotice('post')
     }
     this.log('用户手动取消静音')
   }
@@ -281,56 +341,397 @@ export class SponsorSkipper {
     }
 
     const previous = this.lastTime
-    const categories = this.getEnabledCategories()
-    this.syncUiOptions()
-    const blocked = this.seeking || this.isPaused() || this.skipInProgress
-    this.updateMute(current, previous, categories, !blocked)
+    this.refreshSettings()
+    const paused = this.isPaused()
+    const blocked = this.seeking || paused || this.skipInProgress
+    this.updateMute(current, previous, !this.seeking && !paused && !this.skipInProgress)
 
     if (this.seeking) {
       this.lastTime = current
       return
     }
     this.lastTime = current
-    if (blocked) {
-      return
-    }
+    this.markers.setActive(current)
 
-    this.pruneSkipped(current)
-    const segment = this.findSegmentAt(current, categories, 'skip')
-    if (!segment) {
+    if (!this.skipInProgress) {
+      this.maybeRetryUploaderIntro(current)
+      this.pruneSkipped(current)
+      if (!blocked) {
+        this.handleSkipAt(current, previous)
+      }
+    }
+    this.updateSegmentNotices(current)
+  }
+
+  private refreshSettings(force = false) {
+    const key = [
+      this.options.enabledCategories,
+      this.options.categoryModes,
+      this.options.minSkipDuration,
+      this.options.minMuteDuration,
+      this.options.muteSegments,
+      this.options.showProgressMarkers,
+      this.options.uploaderIntroRules,
+    ].join('|')
+    if (!force && key === this.settingsKeyValue) {
       return
     }
-    if (!this.isNaturalEntry(segment, previous, current)) {
-      return
+    this.settingsKeyValue = key
+    this.modes = parseCategoryModes(this.options.enabledCategories, this.options.categoryModes)
+    this.uploaderRules = new Map(
+      parseUploaderRules(this.options.uploaderIntroRules).map(rule => [rule.mid, rule.seconds]),
+    )
+    if (this.options.muteSegments === false) {
+      this.restoreMute()
     }
-    this.performSkip(segment, current, categories)
+    this.rebuildSegments()
+    this.refreshMarkers()
+  }
+
+  private rebuildSegments() {
+    const filtered = filterShortSegments(
+      this.rawSegments,
+      toNonNegativeNumber(this.options.minSkipDuration),
+      toNonNegativeNumber(this.options.minMuteDuration),
+    )
+    this.uploaderSegment = this.createUploaderSegment()
+    this.segments = (this.uploaderSegment ? [this.uploaderSegment, ...filtered] : filtered).sort(
+      (a, b) => a.start - b.start || a.end - b.end,
+    )
+  }
+
+  private createUploaderSegment(): SponsorSegment | null {
+    if (!this.uploaderMid) {
+      return null
+    }
+    const seconds = this.uploaderRules.get(this.uploaderMid)
+    if (!seconds || seconds <= 0) {
+      return null
+    }
+    return {
+      uuid: `uploader-intro:${this.uploaderMid}`,
+      start: 0,
+      end: seconds,
+      category: 'intro',
+      actionType: 'skip',
+      source: 'uploader',
+    }
+  }
+
+  private getMode(segment: SponsorSegment): CategoryMode {
+    if (segment.source === 'uploader') {
+      return 'auto'
+    }
+    return this.modes.get(segment.category) ?? 'off'
   }
 
   private findSegmentAt(
     current: number,
-    categories: Set<string>,
     action: SegmentAction,
+    requiredMode?: CategoryMode,
   ): SponsorSegment | null {
+    for (const segment of this.segments) {
+      if (segment.actionType !== action) {
+        continue
+      }
+      if (!(current >= segment.start && current < segment.end)) {
+        continue
+      }
+      if (this.cancelled.has(segment.uuid)) {
+        continue
+      }
+      if (action === 'skip' && this.skipped.has(segment.uuid)) {
+        continue
+      }
+      if (requiredMode && this.getMode(segment) !== requiredMode) {
+        continue
+      }
+      return segment
+    }
+    return null
+  }
+
+  private findManualAt(current: number): SponsorSegment | null {
+    for (const segment of this.segments) {
+      if (!(current >= segment.start && current < segment.end)) {
+        continue
+      }
+      if (this.cancelled.has(segment.uuid) || this.getMode(segment) !== 'manual') {
+        continue
+      }
+      if (segment.actionType === 'skip' && this.skipped.has(segment.uuid)) {
+        continue
+      }
+      if (segment.actionType === 'mute' && this.options.muteSegments === false) {
+        continue
+      }
+      if (segment.actionType === 'mute' && this.muteState?.ids.includes(segment.uuid)) {
+        continue
+      }
+      return segment
+    }
+    return null
+  }
+
+  private findOverlayAt(current: number): SponsorSegment | null {
     return (
       this.segments.find(segment => {
-        if (segment.actionType !== action) {
+        if (!(current >= segment.start && current < segment.end)) {
           return false
         }
-        if (!categories.has(segment.category)) {
+        if (this.cancelled.has(segment.uuid) || this.getMode(segment) !== 'overlay') {
           return false
         }
-        if (current < segment.start || current >= segment.end) {
-          return false
-        }
-        if (this.cancelled.has(segment.uuid)) {
-          return false
-        }
-        if (action === 'skip' && this.skipped.has(segment.uuid)) {
-          return false
-        }
-        return true
+        return segment.actionType === 'skip' || segment.actionType === 'mute'
       }) ?? null
     )
+  }
+
+  private findAdvance(current: number): SponsorSegment | null {
+    const seconds = Math.min(10, toNonNegativeNumber(this.options.advanceNoticeSeconds))
+    if (!(seconds > 0)) {
+      return null
+    }
+    let best: SponsorSegment | null = null
+    for (const segment of this.segments) {
+      if (segment.actionType !== 'skip' || this.cancelled.has(segment.uuid)) {
+        continue
+      }
+      if (this.skipped.has(segment.uuid) || this.getMode(segment) === 'off') {
+        continue
+      }
+      const mode = this.getMode(segment)
+      if (mode !== 'auto' && mode !== 'manual') {
+        continue
+      }
+      if (segment.start <= current + 0.01) {
+        continue
+      }
+      if (segment.start - current > seconds) {
+        continue
+      }
+      if (!best || segment.start < best.start) {
+        best = segment
+      }
+    }
+    return best
+  }
+
+  private updateSegmentNotices(current: number) {
+    const manual = this.findManualAt(current)
+    if (manual) {
+      if (this.activeNotice?.kind !== 'manual' || this.activeNotice.id !== manual.uuid) {
+        this.showManualNotice(manual)
+      }
+      return
+    }
+    if (this.activeNotice?.kind === 'manual') {
+      this.hideNotice('manual')
+    }
+
+    const advance = this.findAdvance(current)
+    if (advance) {
+      if (!this.advanceShown.has(advance.uuid) && Date.now() >= this.undoNoticeUntil) {
+        this.showAdvanceNotice(advance)
+      }
+      if (this.activeNotice?.kind === 'advance' && this.activeNotice.id !== advance.uuid) {
+        this.hideNotice('advance')
+      }
+      return
+    }
+    if (this.activeNotice?.kind === 'advance') {
+      this.hideNotice('advance')
+    }
+    if (Date.now() < this.undoNoticeUntil) {
+      return
+    }
+    const overlay = this.findOverlayAt(current)
+    if (overlay && !this.overlayShown.has(overlay.uuid)) {
+      this.showOverlayNotice(overlay)
+    }
+  }
+
+  private showManualNotice(segment: SponsorSegment) {
+    const label = CATEGORY_LABELS[segment.category] ?? '片段'
+    const action = segment.actionType === 'mute' ? '静音' : '跳过'
+    const buttons: NoticeButton[] = [
+      {
+        label: action,
+        primary: true,
+        title: `立即${action}当前片段`,
+        onClick: () => {
+          if (segment.actionType === 'mute') {
+            this.manualMute(segment)
+          } else {
+            this.manualSkip(segment)
+          }
+        },
+      },
+      {
+        label: '本次不处理',
+        onClick: () => this.cancelSegment(segment),
+      },
+    ]
+    this.showNotice(
+      {
+        kind: 'manual',
+        label,
+        from: segment.start,
+        to: segment.end,
+        title: `可手动${action}「${label}」 ${formatTime(segment.start)}–${formatTime(
+          segment.end,
+        )}`,
+        detail: '手动模式下不会自动处理',
+        buttons,
+        duration: 0,
+        style: this.noticeStyle(),
+      },
+      'manual',
+      segment.uuid,
+    )
+  }
+
+  private showAdvanceNotice(segment: SponsorSegment) {
+    this.advanceShown.add(segment.uuid)
+    if (this.options.showNotice === false) {
+      return
+    }
+    const label = CATEGORY_LABELS[segment.category] ?? '片段'
+    const auto = this.getMode(segment) === 'auto'
+    const range = `${formatTime(segment.start)}–${formatTime(segment.end)}`
+    const buttons: NoticeButton[] = []
+    if (!auto) {
+      buttons.push({
+        label: '跳过',
+        primary: true,
+        title: '立即跳过当前片段',
+        onClick: () => this.manualSkip(segment),
+      })
+    }
+    buttons.push({
+      label: '本次不跳',
+      onClick: () => this.cancelSegment(segment),
+    })
+    this.advanceShown.add(segment.uuid)
+    this.showNotice(
+      {
+        kind: 'advance',
+        label,
+        from: segment.start,
+        to: segment.end,
+        title: `${auto ? '即将自动跳过' : '即将开始'}「${label}」 ${range}`,
+        detail: auto ? '播放进入片段后自动处理' : '手动模式下不会自动处理',
+        buttons,
+        duration: 0,
+        style: this.noticeStyle(),
+      },
+      'advance',
+      segment.uuid,
+    )
+  }
+
+  private showOverlayNotice(segment: SponsorSegment) {
+    this.overlayShown.add(segment.uuid)
+    if (this.options.showNotice === false) {
+      return
+    }
+    const label = CATEGORY_LABELS[segment.category] ?? '片段'
+    this.showNotice(
+      {
+        kind: 'info',
+        label,
+        from: segment.start,
+        to: segment.end,
+        title: `片段「${label}」 ${formatTime(segment.start)}–${formatTime(segment.end)}`,
+        detail: '仅提示模式，不会自动处理',
+        duration: this.noticeDurationMs(),
+        style: this.noticeStyle(),
+        sound: false,
+      },
+      'overlay',
+      segment.uuid,
+    )
+  }
+
+  private showPostNotice(kind: SegmentAction, category: string, from: number, to: number) {
+    if (this.options.showNotice === false) {
+      return
+    }
+    const label = CATEGORY_LABELS[category] ?? '片段'
+    const verb = kind === 'skip' ? '已跳过' : '已静音'
+    const duration = this.noticeDurationMs()
+    this.undoNoticeUntil = Date.now() + (duration > 0 ? duration : UNDO_WINDOW)
+    this.showNotice(
+      {
+        kind,
+        label,
+        from,
+        to,
+        title: `${verb}「${label}」 ${formatTime(from)}–${formatTime(to)}`,
+        buttons: [
+          {
+            label: '撤销',
+            title: '撤销本次操作 (Alt+Z)',
+            onClick: () => this.undoLast(),
+          },
+        ],
+        duration,
+        style: this.noticeStyle(),
+        sound: this.options.noticeSound === true,
+      },
+      'post',
+      '',
+    )
+  }
+
+  private showNotice(action: NoticeAction, kind: ActiveKind, id: string) {
+    this.activeNotice = { kind, id }
+    this.notice.show(action).catch((error: unknown) => {
+      this.log('显示提示失败', error)
+    })
+  }
+
+  private hideNotice(kind?: ActiveKind) {
+    if (kind && this.activeNotice?.kind !== kind) {
+      return
+    }
+    this.activeNotice = null
+    this.notice.hide()
+  }
+
+  private noticeStyle(): NoticeStyle {
+    const style = this.options.noticeStyle
+    return style === 'mini' || style === 'faded' || style === 'full' ? style : 'full'
+  }
+
+  private noticeDurationMs(): number {
+    const seconds = Math.min(30, toNonNegativeNumber(this.options.noticeDuration, 5))
+    return Math.round(seconds * 1000)
+  }
+
+  private manualSkip(segment: SponsorSegment) {
+    this.hideNotice('manual')
+    this.performSkip(segment, this.getCurrentTime())
+  }
+
+  private manualMute(segment: SponsorSegment) {
+    this.hideNotice('manual')
+    this.startMute(segment, this.getCurrentTime(), true)
+  }
+
+  private cancelSegment(segment: SponsorSegment) {
+    this.cancelled.add(segment.uuid)
+    this.advanceShown.delete(segment.uuid)
+    this.hideNotice()
+    this.log('用户取消片段', segment.uuid)
+  }
+
+  private handleSkipAt(current: number, previous: number) {
+    const segment = this.findSegmentAt(current, 'skip', 'auto')
+    if (!segment || !this.isNaturalEntry(segment, previous, current)) {
+      return
+    }
+    this.performSkip(segment, current)
   }
 
   private isNaturalEntry(segment: SponsorSegment, previous: number, current: number) {
@@ -340,6 +741,9 @@ export class SponsorSkipper {
     if (this.options.aggressive) {
       return true
     }
+    if (segment.source === 'uploader' && current < UPLOADER_START_WINDOW) {
+      return true
+    }
     if (!Number.isFinite(previous) || previous < 0) {
       return true
     }
@@ -347,12 +751,23 @@ export class SponsorSkipper {
     return previous < segment.start
   }
 
-  private updateMute(
-    current: number,
-    previous: number,
-    categories: Set<string>,
-    allowStart: boolean,
-  ) {
+  private maybeRetryUploaderIntro(current: number) {
+    const segment = this.uploaderSegment
+    if (!segment || Date.now() >= this.uploaderGuardUntil || this.uploaderRetries >= 2) {
+      return
+    }
+    if (current >= segment.end - 0.5 || current > 1) {
+      return
+    }
+    if (!this.skipped.has(segment.uuid)) {
+      return
+    }
+    this.uploaderRetries += 1
+    this.skipped.delete(segment.uuid)
+    this.log('播放器重置到片头, 重新应用 UP 主片头跳过')
+  }
+
+  private updateMute(current: number, previous: number, allowStart: boolean) {
     if (this.options.muteSegments === false) {
       this.restoreMute()
       return
@@ -364,15 +779,17 @@ export class SponsorSkipper {
         this.restoreMute()
         return
       }
-      const group = this.findSegmentAt(current, categories, 'mute')
-      if (group) {
-        const merged = this.mergeMute(group, this.muteLimit(), categories)
-        if (merged.until > state.until) {
-          state.until = merged.until
-          for (const id of merged.ids) {
-            if (!state.ids.includes(id)) {
-              state.ids.push(id)
-            }
+      const group = this.findSegmentAt(current, 'mute')
+      if (!group) {
+        this.restoreMute()
+        return
+      }
+      const merged = this.mergeMute(group, this.muteLimit(), state.manual)
+      if (merged.until > state.until) {
+        state.until = merged.until
+        for (const id of merged.ids) {
+          if (!state.ids.includes(id)) {
+            state.ids.push(id)
           }
         }
       }
@@ -382,24 +799,25 @@ export class SponsorSkipper {
     if (!allowStart) {
       return
     }
-    const segment = this.findSegmentAt(current, categories, 'mute')
+    const segment = this.findSegmentAt(current, 'mute', 'auto')
     if (!segment || !this.isNaturalEntry(segment, previous, current)) {
       return
     }
-    this.startMute(segment, current, categories)
+    this.startMute(segment, current, false)
   }
 
-  private startMute(segment: SponsorSegment, current: number, categories: Set<string>) {
+  private startMute(segment: SponsorSegment, current: number, manual: boolean) {
     const video = this.boundElement as HTMLVideoElement | null
     if (!video) {
       return
     }
-    const { ids, until } = this.mergeMute(segment, this.muteLimit(), categories)
-    this.muteState = { ids, start: segment.start, until, wasMuted: video.muted }
+    this.restoreMute()
+    const { ids, until } = this.mergeMute(segment, this.muteLimit(), manual)
+    this.muteState = { ids, start: segment.start, until, wasMuted: video.muted, manual }
     video.muted = true
     this.lastAction = { kind: 'mute', ids, from: current, at: Date.now() }
     this.log(`静音 ${formatTime(current)} -> ${formatTime(until)}`, ids)
-    this.showNotice('mute', segment.category, current, until)
+    this.showPostNotice('mute', segment.category, current, until)
   }
 
   private restoreMute() {
@@ -419,20 +837,18 @@ export class SponsorSkipper {
     }
   }
 
-  private mergeMute(first: SponsorSegment, limit: number, categories: Set<string>) {
+  private mergeMute(first: SponsorSegment, limit: number, includeManual: boolean) {
     const ids = new Set<string>([first.uuid])
     let until = Math.min(first.end, limit)
     let changed = true
     while (changed) {
       changed = false
       for (const segment of this.segments) {
-        if (segment.actionType !== 'mute') {
+        if (segment.actionType !== 'mute' || this.cancelled.has(segment.uuid)) {
           continue
         }
-        if (!categories.has(segment.category)) {
-          continue
-        }
-        if (this.cancelled.has(segment.uuid)) {
+        const mode = this.getMode(segment)
+        if (mode !== 'auto' && !(includeManual && mode === 'manual')) {
           continue
         }
         if (segment.start <= until + 0.05 && segment.end > until) {
@@ -452,10 +868,10 @@ export class SponsorSkipper {
     return duration > 0 ? duration : Number.POSITIVE_INFINITY
   }
 
-  private performSkip(segment: SponsorSegment, from: number, categories: Set<string>) {
+  private performSkip(segment: SponsorSegment, from: number) {
     const duration = this.getDuration()
     const limit = duration > 0 ? Math.max(0, duration - 0.1) : Number.POSITIVE_INFINITY
-    const { ids, target } = this.mergeSkip(segment, limit, categories)
+    const { ids, target } = this.mergeSkip(segment, limit)
 
     for (const id of ids) {
       this.skipped.add(id)
@@ -471,30 +887,28 @@ export class SponsorSkipper {
     this.skipTimer = window.setTimeout(() => {
       this.skipInProgress = false
     }, 1500)
+    if (segment.source === 'uploader') {
+      this.uploaderGuardUntil = Date.now() + UPLOADER_GUARD_WINDOW
+    }
 
     this.log(`跳过 ${formatTime(from)} -> ${formatTime(target)}`, ids)
     this.seekTo(target)
-    this.updateMute(target, from, categories, false)
-
-    if (this.options.showNotice !== false) {
-      this.showNotice('skip', segment.category, from, target)
-    }
+    this.updateMute(target, from, false)
+    this.showPostNotice('skip', segment.category, from, target)
   }
 
-  private mergeSkip(first: SponsorSegment, limit: number, categories: Set<string>) {
+  private mergeSkip(first: SponsorSegment, limit: number) {
     const ids = new Set<string>([first.uuid])
     let target = Math.min(first.end, limit)
     let changed = true
     while (changed) {
       changed = false
       for (const segment of this.segments) {
-        if (segment.actionType !== 'skip') {
+        if (segment.actionType !== 'skip' || this.cancelled.has(segment.uuid)) {
           continue
         }
-        if (!categories.has(segment.category)) {
-          continue
-        }
-        if (this.cancelled.has(segment.uuid)) {
+        const mode = this.getMode(segment)
+        if (mode !== 'auto' && mode !== 'manual') {
           continue
         }
         if (segment.start <= target + 0.05 && segment.end > target) {
@@ -520,26 +934,6 @@ export class SponsorSkipper {
     }
   }
 
-  private showNotice(kind: SegmentAction, category: string, from: number, to: number) {
-    if (this.options.showNotice === false) {
-      return
-    }
-    const label = CATEGORY_LABELS[category] ?? '片段'
-    this.notice
-      .show({
-        kind,
-        label,
-        from,
-        to,
-        onUndo: () => {
-          this.undoLast()
-        },
-      })
-      .catch((error: unknown) => {
-        this.log('显示提示失败', error)
-      })
-  }
-
   private onKeyDown = (event: KeyboardEvent) => {
     if (event.repeat || !event.altKey || event.ctrlKey || event.metaKey) {
       return
@@ -561,7 +955,8 @@ export class SponsorSkipper {
     event.stopPropagation()
   }
 
-  private undoLast() {
+  /** 撤销最近一次跳过或静音; 快捷键和提示卡片共用 */
+  undoLast() {
     const last = this.lastAction
     if (!last) {
       return false
@@ -572,11 +967,12 @@ export class SponsorSkipper {
     }
 
     this.lastAction = null
+    this.undoNoticeUntil = 0
+    this.hideNotice()
     for (const id of last.ids) {
       this.cancelled.add(id)
       this.skipped.delete(id)
     }
-    this.notice.hide()
 
     if (last.kind === 'skip') {
       this.lastTime = last.from
@@ -594,6 +990,58 @@ export class SponsorSkipper {
     return true
   }
 
+  /** 快捷键: 立即跳过当前片段, 或向前最近的片段 */
+  skipCurrent() {
+    if (this.disposed || !this.bvid) {
+      return false
+    }
+    const current = this.getCurrentTime()
+    const at =
+      this.findSegmentAt(current, 'skip', 'auto') ?? this.findSegmentAt(current, 'skip', 'manual')
+    if (at) {
+      this.hideNotice('manual')
+      this.performSkip(at, current)
+      return true
+    }
+    let best: SponsorSegment | null = null
+    for (const segment of this.segments) {
+      if (segment.actionType !== 'skip' || this.cancelled.has(segment.uuid)) {
+        continue
+      }
+      if (this.skipped.has(segment.uuid)) {
+        continue
+      }
+      const mode = this.getMode(segment)
+      if (mode !== 'auto' && mode !== 'manual') {
+        continue
+      }
+      if (segment.start <= current + 0.05 || segment.start - current > SKIP_NOW_WINDOW) {
+        continue
+      }
+      if (!best || segment.start < best.start) {
+        best = segment
+      }
+    }
+    if (!best) {
+      return false
+    }
+    this.performSkip(best, current)
+    return true
+  }
+
+  /** 快捷键: 开关静音, 不影响自动静音状态的记录 */
+  toggleMute() {
+    if (this.disposed) {
+      return false
+    }
+    const video = this.boundElement as HTMLVideoElement | null
+    if (!video) {
+      return false
+    }
+    video.muted = !video.muted
+    return true
+  }
+
   private seekTo(time: number) {
     let seeked: number | null = null
     try {
@@ -601,7 +1049,7 @@ export class SponsorSkipper {
     } catch (error) {
       this.log('调用播放器跳转失败', error)
     }
-    if (seeked === null) {
+    if (typeof seeked !== 'number') {
       const element = this.boundElement as any
       if (element) {
         try {
@@ -664,33 +1112,6 @@ export class SponsorSkipper {
     this.skipInProgress = false
   }
 
-  private getEnabledCategories() {
-    const source =
-      typeof this.options.enabledCategories === 'string' ? this.options.enabledCategories : ''
-    if (source !== this.categoriesSource) {
-      this.categoriesSource = source
-      this.categories = parseCategories(source)
-      this.refreshMarkers()
-    }
-    return this.categories
-  }
-
-  private uiOptionsKey() {
-    return `${this.options.muteSegments !== false}|${this.options.showProgressMarkers !== false}`
-  }
-
-  private syncUiOptions() {
-    const key = this.uiOptionsKey()
-    if (key === this.uiOptionsSource) {
-      return
-    }
-    this.uiOptionsSource = key
-    if (this.options.muteSegments === false) {
-      this.restoreMute()
-    }
-    this.refreshMarkers()
-  }
-
   private refreshMarkers() {
     if (
       this.disposed ||
@@ -706,7 +1127,18 @@ export class SponsorSkipper {
       this.markers.cancel()
       return
     }
-    this.markers.render(this.segments, duration, this.categories).catch((error: unknown) => {
+    const items: MarkerSegment[] = []
+    for (const segment of this.segments) {
+      const mode = this.getMode(segment)
+      if (mode !== 'off') {
+        items.push({ segment, mode })
+      }
+    }
+    if (items.length === 0) {
+      this.markers.cancel()
+      return
+    }
+    this.markers.render(items, duration).catch((error: unknown) => {
       this.log('绘制进度条标记失败', error)
     })
   }

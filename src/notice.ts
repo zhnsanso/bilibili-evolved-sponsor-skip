@@ -1,8 +1,17 @@
 import { Toast } from '@/core/toast'
 import { NOTICE_DURATION } from './constants'
+import { playNoticeSound } from './sound'
+import type { NoticeStyle } from './types'
 import { formatTime } from './utils'
 
-export type NoticeKind = 'skip' | 'mute'
+export type NoticeKind = 'skip' | 'mute' | 'advance' | 'manual' | 'info'
+
+export interface NoticeButton {
+  label: string
+  title?: string
+  primary?: boolean
+  onClick: () => void
+}
 
 export interface NoticeAction {
   kind: NoticeKind
@@ -10,11 +19,30 @@ export interface NoticeAction {
   label: string
   from: number
   to: number
-  onUndo: () => void
+  /** 覆盖默认文案 */
+  title?: string
+  /** 标题下方的补充说明 */
+  detail?: string
+  buttons?: NoticeButton[]
+  /** 展示时长 (ms); 0 表示常驻, 直到调度器主动关闭 */
+  duration?: number
+  style?: NoticeStyle
+  sound?: boolean
+}
+
+const NOTICE_VERBS: Record<NoticeKind, string> = {
+  skip: '已跳过',
+  mute: '已静音',
+  advance: '即将开始',
+  manual: '可手动处理',
+  info: '片段',
 }
 
 const noticeTitle = (action: NoticeAction) => {
-  const verb = action.kind === 'skip' ? '已跳过' : '已静音'
+  if (action.title) {
+    return action.title
+  }
+  const verb = NOTICE_VERBS[action.kind] ?? '片段'
   return `${verb}「${action.label}」 ${formatTime(action.from)}–${formatTime(action.to)}`
 }
 
@@ -38,6 +66,10 @@ export class SponsorNotice {
     const session = ++this.session
     this.clear()
 
+    if (action.sound) {
+      playNoticeSound()
+    }
+
     if (typeof document === 'undefined') {
       this.fallback(action)
       return
@@ -48,7 +80,7 @@ export class SponsorNotice {
         .then(() => this.getHost())
         .catch(() => null),
       new Promise<null>(resolve => {
-        window.setTimeout(() => resolve(null), 1000)
+        window.setTimeout(() => resolve(null), 800)
       }),
     ])
     if (session !== this.session) {
@@ -60,33 +92,72 @@ export class SponsorNotice {
     }
 
     const root = document.createElement('div')
-    root.className = `sponsor-skip-notice sponsor-skip-notice--${action.kind}`
+    root.className = [
+      'sponsor-skip-notice',
+      `sponsor-skip-notice--${action.kind}`,
+      `sponsor-skip-notice--${action.style ?? 'full'}`,
+    ]
+      .filter(Boolean)
+      .join(' ')
     root.setAttribute('role', 'status')
+
+    const body = document.createElement('div')
+    body.className = 'sponsor-skip-notice-body'
 
     const text = document.createElement('span')
     text.className = 'sponsor-skip-notice-text'
     text.textContent = noticeTitle(action)
+    body.appendChild(text)
 
-    const undo = document.createElement('button')
-    undo.type = 'button'
-    undo.className = 'sponsor-skip-notice-undo'
-    undo.textContent = '撤销'
-    undo.title = '撤销本次操作 (Alt+Z)'
-    undo.addEventListener('click', event => {
-      event.preventDefault()
-      event.stopPropagation()
-      this.hide()
-      action.onUndo()
-    })
+    if (action.detail) {
+      const detail = document.createElement('span')
+      detail.className = 'sponsor-skip-notice-detail'
+      detail.textContent = action.detail
+      body.appendChild(detail)
+    }
 
-    const countdown = document.createElement('span')
-    countdown.className = 'sponsor-skip-notice-countdown'
-    countdown.style.setProperty('--sponsor-skip-notice-duration', `${NOTICE_DURATION}ms`)
+    root.appendChild(body)
 
-    root.append(text, undo, countdown)
+    if (action.buttons?.length) {
+      const buttons = document.createElement('div')
+      buttons.className = 'sponsor-skip-notice-buttons'
+      for (const button of action.buttons) {
+        const element = document.createElement('button')
+        element.type = 'button'
+        element.className = [
+          'sponsor-skip-notice-button',
+          button.primary ? 'sponsor-skip-notice-button--primary' : '',
+        ]
+          .filter(Boolean)
+          .join(' ')
+        element.textContent = button.label
+        if (button.title) {
+          element.title = button.title
+        }
+        element.addEventListener('click', event => {
+          event.preventDefault()
+          event.stopPropagation()
+          this.hide()
+          button.onClick()
+        })
+        buttons.appendChild(element)
+      }
+      root.appendChild(buttons)
+    }
+
+    const duration = action.duration ?? NOTICE_DURATION
+    if (duration > 0) {
+      const countdown = document.createElement('span')
+      countdown.className = 'sponsor-skip-notice-countdown'
+      countdown.style.setProperty('--sponsor-skip-notice-duration', `${duration}ms`)
+      root.appendChild(countdown)
+    }
+
     host.appendChild(root)
     this.root = root
-    this.timer = window.setTimeout(() => this.hide(), NOTICE_DURATION)
+    if (duration > 0) {
+      this.timer = window.setTimeout(() => this.hide(), duration)
+    }
   }
 
   hide() {
@@ -102,7 +173,14 @@ export class SponsorNotice {
     if (typeof Toast?.info !== 'function') {
       return
     }
-    Toast.info(`${noticeTitle(action)}，按 Alt+Z 撤销`, '赞助片段跳过', NOTICE_DURATION)
+    const hint = action.buttons?.length
+      ? `（${action.buttons.map(button => button.label).join(' / ')}）`
+      : ''
+    const duration =
+      action.duration && action.duration > 0
+        ? Math.min(8000, Math.max(2000, action.duration))
+        : NOTICE_DURATION
+    Toast.info(`${noticeTitle(action)}${hint}`, '赞助片段跳过', duration)
   }
 
   private clear() {

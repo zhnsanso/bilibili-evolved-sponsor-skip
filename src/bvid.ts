@@ -133,3 +133,59 @@ export const getCurrentCid = (): string | null => {
   }
   return null
 }
+
+const toUploaderMid = (value: unknown): string | null => {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value)
+  }
+  if (typeof value !== 'string') {
+    return null
+  }
+  const text = value.trim()
+  return /^[1-9]\d*$/.test(text) ? text : null
+}
+
+const getStateBvids = (state: any): string[] =>
+  [state?.bvid, state?.videoData?.bvid, state?.epInfo?.bvid].filter(isBvid)
+
+/**
+ * 读取当前视频 UP 主的 mid, 供本地片头规则使用.
+ *
+ * 页面初始状态在单页切换时可能仍是上一个视频的数据, 因此传入当前 BVID
+ * 进行校验; 不匹配时改读播放器主页链接. 不发起额外请求.
+ */
+export const getUploaderMid = (expectedBvid?: string | null): string | null => {
+  const state = readInitialState()
+  const stateBvids = getStateBvids(state)
+  const stateMatches = stateBvids.length === 0 || !expectedBvid || stateBvids.includes(expectedBvid)
+
+  if (stateMatches) {
+    const candidates = [
+      state?.videoData?.owner?.mid,
+      state?.upData?.mid,
+      state?.epInfo?.upInfo?.mid,
+      state?.epInfo?.upMid,
+      state?.mediaInfo?.upInfo?.mid,
+    ]
+    for (const candidate of candidates) {
+      const mid = toUploaderMid(candidate)
+      if (mid) {
+        return mid
+      }
+    }
+  }
+
+  if (typeof document === 'undefined') {
+    return null
+  }
+  const links = document.querySelectorAll<HTMLAnchorElement>(
+    '.up-info-container a.up-name, .up-info-container a.up-avatar, .membersinfo-upcard > a.avatar, #v_upinfo a.up-name',
+  )
+  for (const link of Array.from(links)) {
+    const match = link.getAttribute('href')?.match(/space\.bilibili\.com\/([1-9]\d*)/)
+    if (match) {
+      return match[1]
+    }
+  }
+  return null
+}
